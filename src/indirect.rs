@@ -304,6 +304,33 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
                 }
             }
         }
+    } else if r == "ax" && d[..i.at].ends_with(&[0x03, 0xda, 0x03, 0xf2, 0xfc]) {
+        // System's buffered reader passes the scanner in AX. A scanner
+        // can return a different continuation in AX for the next buffer.
+        for (_, refs) in incoming.range(i.at.saturating_sub(48)..i.at) {
+            for &call in refs {
+                if code[&call].mnemonic == "call" {
+                    if let Some(off) = before(code, call, 16).find_map(|j| load(j, "ax")) {
+                        out.insert(cs + off);
+                    }
+                }
+            }
+        }
+        let mut continuations = Set::new();
+        for &entry in &out {
+            for (_, j) in code.range(entry..entry + 48) {
+                if code
+                    .get(&(j.at + j.bytes.len()))
+                    .is_some_and(|next| next.mnemonic == "ret")
+                {
+                    continuations.extend(load(j, "ax").map(|v| cs + v));
+                }
+                if j.mnemonic == "retf" {
+                    break;
+                }
+            }
+        }
+        out.extend(continuations);
     } else if r == "si" {
         // The 5.5 heap walker calls SI. Its caller exchanges the builtin
         // payload in AX with SI, then fetches CS:[SI+2]. Follow only records
@@ -346,6 +373,65 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
     out
 }
 
+// Turbo Pascal TextRec: AssignCrt installs OpenFunc as CS:offset.
+// Open selects input/output callbacks, then stores InOutFunc, FlushFunc
+// and CloseFunc. System.Assign uses relocated segment immediates instead.
+// Slot zero denotes the indexed call shared by Open, InOut and Close.
+fn text_drivers(image: &Image, code: &Code, bases: &Set, slot: u8) -> Set {
+    let d = &image.code;
+    let mut out = Set::new();
+    for &at in code.keys() {
+        let Some(&cs) = bases.range(..=at).next_back() else {
+            continue;
+        };
+        let bytes = &d[at..];
+        match bytes {
+            [0xc7, 0x45, 16, _, _, 0x8c, 0x4d, 18, ..] if slot == 0 => {
+                out.insert(cs + word(d, at + 3).unwrap());
+            }
+            [0xb8, _, _, 0xab, 0xb8, _, _, 0xab, 0x33, 0xc0, 0xb9, 14, 0, 0xf3, 0xab, ..]
+                if slot == 0 && image.relocs.contains(&(at + 5)) =>
+            {
+                out.insert(word(d, at + 5).unwrap() * 16 + word(d, at + 1).unwrap());
+            }
+            [0xb8, _, _, 0xbb, _, _, 0x8b, 0xcb, 0x81, 0x7d, 2, 0xb1, 0xd7, ..]
+                if matches!(
+                    bytes.get(20..31),
+                    Some([0xb8, _, _, 0x8b, 0xd8, 0x89, 0x45, 20, 0x8c, 0x4d, 22])
+                ) =>
+            {
+                let input = cs + word(d, at + 1).unwrap();
+                let close = cs + word(d, at + 4).unwrap();
+                let output = cs + word(d, at + 21).unwrap();
+                if slot != 24 {
+                    out.insert(input);
+                }
+                if slot != 20 {
+                    out.insert(close);
+                }
+                out.insert(output);
+            }
+            [0xb8, _, _, 0xba, _, _, ..]
+                if image.relocs.contains(&(at + 4))
+                    && bytes[..bytes.len().min(80)]
+                        .windows(6)
+                        .any(|s| s == [0x89, 0x45, 20, 0x89, 0x55, 22]) =>
+            {
+                if slot != 24 || bytes[6..].starts_with(&[0x8b, 0xc8]) {
+                    out.insert(word(d, at + 4).unwrap() * 16 + word(d, at + 1).unwrap());
+                }
+            }
+            [0xc7, 0x45, 28, _, _, 0xc7, 0x45, 30, _, _, ..]
+                if slot == 0 && image.relocs.contains(&(at + 8)) =>
+            {
+                out.insert(word(d, at + 8).unwrap() * 16 + word(d, at + 3).unwrap());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
     let d = &image.code;
     let mut bases = Set::from([image.cs as usize * 16]);
@@ -370,6 +456,17 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
         };
         let mut site = at;
         let mut out = match (i.mnemonic.as_str(), i.ops.as_slice()) {
+            ("lcall", _)
+                if i.bytes == [0x26, 0xff, 0x19] && d[..at].ends_with(&[6, 0x57, 6, 0x57]) =>
+            {
+                text_drivers(image, code, &bases, 0)
+            }
+            ("lcall", _)
+                if matches!(i.bytes.as_slice(), [0x26, 0xff, 0x5f, 20 | 24])
+                    && d[..at].ends_with(&[6, 0x53]) =>
+            {
+                text_drivers(image, code, &bases, i.bytes[3])
+            }
             (
                 "call" | "jmp",
                 [Op::Mem {
@@ -498,6 +595,31 @@ mod tests {
             ip: 0,
             relocs: Set::new(),
         }
+    }
+
+    #[test]
+    fn text_record_open_installs_crt_callbacks_in_another_segment() {
+        let mut d = vec![0xcb; 128];
+        // Call AssignCrt at 2:0 and then the indexed TextRec dispatcher.
+        d[..13].copy_from_slice(&[0x9a, 0, 0, 2, 0, 6, 0x57, 6, 0x57, 0x26, 0xff, 0x19, 0xcb]);
+        d[32..40].copy_from_slice(&[0xc7, 0x45, 16, 16, 0, 0x8c, 0x4d, 18]);
+        let mut img = image(&d);
+        img.relocs.insert(3);
+        let p = crate::discover::discover(&img).unwrap();
+        assert_eq!(p.indirect[&9], Set::from([48]));
+        assert!(p.roots.contains(&48));
+        img.code[39] = 20;
+        assert!(crate::discover::discover(&img).unwrap().indirect.is_empty());
+    }
+
+    #[test]
+    fn scanner_returns_a_refill_continuation() {
+        let mut d = vec![0xc3; 64];
+        d[..6].copy_from_slice(&[0xb8, 32, 0, 0xe8, 4, 0]);
+        d[10..17].copy_from_slice(&[3, 0xda, 3, 0xf2, 0xfc, 0xff, 0xd0]);
+        d[32..35].copy_from_slice(&[0xb8, 48, 0]);
+        let p = crate::discover::discover(&image(&d)).unwrap();
+        assert_eq!(p.indirect[&15], Set::from([32, 48]));
     }
 
     #[test]

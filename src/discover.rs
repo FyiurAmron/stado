@@ -268,7 +268,9 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
             }
             // DOS set-vector: mov dx,handler; push cs; pop ds; mov ax,25xxh; int 21h.
             if i.bytes == [0xcd, 0x21] {
-                if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, _, 0x25] = &image.code[..at] {
+                if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, _, 0x25]
+                | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, _, 0x25] = &image.code[..at]
+                {
                     let handler = (seg, u16::from_le_bytes([*a, *b]));
                     plan.roots.insert(linear(handler));
                     pending.push(handler);
