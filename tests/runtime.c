@@ -386,6 +386,28 @@ static void clocks(void)
     assert(mem[0x46b] == 0xbb && mem[0x471] == 0xcc);
 }
 
+static void video(void)
+{
+    video_init();
+    assert(video_service(0x0f) && wregs[AX] == 0x5003);
+    wregs[DX] = 0x0301;
+    assert(video_service(2));
+    wregs[DX] = 0;
+    assert(video_service(3) && wregs[DX] == 0x0301);
+    sregs[ES] = 0xb800;
+    SetMemW(ES, 2 * 241, 0x1f58);
+    assert(video_service(8) && wregs[AX] == 0x1f58);
+    wregs[CX] = 0x0201;
+    wregs[BX] = 0x1200;
+    wregs[AX] = 1;
+    assert(video_service(6));
+    assert(GetMemW(ES, 2 * 161) == 0x1f58 && GetMemW(ES, 2 * 241) == 0x1220);
+    assert(GetMemW(ES, 2 * 240) == 0x0720);
+    assert(video_service(7) && GetMemW(ES, 2 * 241) == 0x1f58);
+    uint8_t phase = port_in(0x3da);
+    assert((phase ^ port_in(0x3da)) & 1);
+}
+
 int main(void)
 {
     cpu();
@@ -393,5 +415,6 @@ int main(void)
     division();
     strings();
     clocks();
-    puts("Native CPU, arithmetic, string and clock tests passed.");
+    video();
+    puts("Native CPU, arithmetic, string, clock and video tests passed.");
 }

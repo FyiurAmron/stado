@@ -203,11 +203,8 @@ static void native_service(uint8_t n)
             put_byte(n, wregs[AX]);
             return;
         }
-        if (ah == 0x0f) {
-            wregs[AX] = GetMemAbsW(0x449);
-            SetModRMRegB(56, GetMemAbsB(0x462));
+        if (video_service(ah))
             return;
-        }
         break;
     case 0x11:
         wregs[AX] = GetMemAbsW(0x410);
@@ -265,8 +262,7 @@ void dos_init(int argc, char **argv)
        copying the default termination vectors into the PSP. */
     pending = EOF;
     SetMemAbsW(0x410, 0x21);
-    SetMemAbsB(0x449, 3);
-    SetMemAbsW(0x44a, 80);
+    video_init();
     bios_refresh_ticks();
 }
 

@@ -17,6 +17,11 @@ enum { ES, CS, SS, DS };
 
 extern uint16_t wregs[8], sregs[4], ip;
 extern uint16_t high_words[4];
+uint8_t port_in(uint16_t port);
+void port_out(uint16_t port, uint8_t value);
+void video_init(void);
+int video_service(uint8_t ah);
+void video_write(unsigned cell, uint16_t value);
 extern uint8_t mem[1u << 20];
 extern int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 extern uint16_t dta_seg, dta_off;
@@ -91,7 +96,10 @@ static inline void SetMemB(unsigned seg, uint16_t off, uint8_t value)
 
 static inline void SetMemW(unsigned seg, uint16_t off, uint16_t value)
 {
-    SetMemAbsW(cpu_address(sregs[seg], off), value);
+    uint32_t addr = cpu_address(sregs[seg], off);
+    SetMemAbsW(addr, value);
+    if (addr - 0xb8000u < 80 * 25 * 2 && !(addr & 1))
+        video_write((addr - 0xb8000u) / 2, value);
 }
 
 static inline void PushWord(uint16_t value)

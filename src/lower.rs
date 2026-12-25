@@ -80,6 +80,13 @@ fn dword(op: &Op) -> Option<&'static str> {
     })
 }
 
+fn port(op: &Op) -> Option<String> {
+    match op {
+        Op::Reg(r) if r == "dx" => Some("wregs[DX]".into()),
+        _ => None,
+    }
+}
+
 pub fn lower(i: &Insn) -> Option<String> {
     if i.mnemonic.is_empty() || i.bytes.is_empty() {
         return None;
@@ -91,6 +98,10 @@ pub fn lower(i: &Insn) -> Option<String> {
         return Some(code);
     }
     let body = match (i.mnemonic.as_str(), i.ops.as_slice()) {
+        ("in", [Op::Reg(r), p]) if r == "al" => format!("SetModRMRegB(0, port_in({}));", port(p)?),
+        ("out", [p, Op::Reg(r)]) if r == "al" => {
+            format!("port_out({}, GetModRMRegB(0));", port(p)?)
+        }
         ("shl", [dst, Op::Imm(16)]) => format!("shift16_left({}, 0);", dword(dst)?),
         ("shld", [dst, src, Op::Imm(16)]) => format!(
             "shift16_left({}, high_words[{}]);",

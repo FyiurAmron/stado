@@ -33,8 +33,8 @@ with the relevant details.
 
 `stado` targets mainly command-line and text-mode programs used on hot paths
 of other projects. Currently, it supports integer and string operations,
-segmented memory, DOS files and directories, memory allocation, clocks and console
-I/O.
+segmented memory, DOS files and directories, memory allocation, clocks, keyboard
+input and 80x25 color text output.
 
 Code must be discoverable before execution. Self-modifying code, runtime
 unpacking and overlays are unsupported. Programs that use x87 arithmetic,
