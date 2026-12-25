@@ -82,6 +82,7 @@ fn dword(op: &Op) -> Option<&'static str> {
 
 fn port(op: &Op) -> Option<String> {
     match op {
+        Op::Imm(n @ (0x42 | 0x43 | 0x61)) => Some(n.to_string()),
         Op::Reg(r) if r == "dx" => Some("wregs[DX]".into()),
         _ => None,
     }

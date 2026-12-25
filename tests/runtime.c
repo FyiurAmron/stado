@@ -404,6 +404,9 @@ static void video(void)
     assert(GetMemW(ES, 2 * 161) == 0x1f58 && GetMemW(ES, 2 * 241) == 0x1220);
     assert(GetMemW(ES, 2 * 240) == 0x0720);
     assert(video_service(7) && GetMemW(ES, 2 * 241) == 0x1f58);
+    port_out(0x61, 3);
+    assert(port_in(0x61) == 3);
+    port_out(0x61, 0);
     uint8_t phase = port_in(0x3da);
     assert((phase ^ port_in(0x3da)) & 1);
 }

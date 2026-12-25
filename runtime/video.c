@@ -1,16 +1,21 @@
 #include "cpu.h"
 #include <iconv.h>
+#include <linux/kd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 enum { COLS = 80, ROWS = 25, PAGE = 0xb8000 };
 static int terminal, attr = -1, next_cell = -1;
-static uint8_t crtc, retrace;
+static uint8_t crtc, speaker, retrace;
+static uint16_t divisor;
 static iconv_t cp852 = (iconv_t)-1;
 
 static void reset_color(void)
 {
+    if (terminal && (speaker & 3) == 3)
+        ioctl(STDOUT_FILENO, KIOCSOUND, 0);
     if (terminal && attr >= 0)
         fputs("\033[0m\n", stdout);
     if (cp852 != (iconv_t)-1)
@@ -148,6 +153,7 @@ int video_service(uint8_t ah)
 uint8_t port_in(uint16_t port)
 {
     switch (port) {
+    case 0x61: return speaker;
     case 0x3da: return retrace ^= 1; /* alternating display-enable phases */
     default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }
@@ -156,6 +162,7 @@ uint8_t port_in(uint16_t port)
 void port_out(uint16_t port, uint8_t value)
 {
     static uint16_t position;
+    static int high;
     switch (port) {
     case 0x3d4: crtc = value; return;
     case 0x3d5:
@@ -163,6 +170,29 @@ void port_out(uint16_t port, uint8_t value)
             position = value << 8;
         else if (crtc == 15)
             cursor((position & 0xff00) | value);
+        return;
+    case 0x61:
+        if (terminal && (speaker & 3) == 3 && (value & 3) != 3)
+            ioctl(STDOUT_FILENO, KIOCSOUND, 0);
+        speaker = value;
+        return;
+    case 0x43:
+        high = 0;
+        return;
+    case 0x42:
+        if (!high) {
+            divisor = value;
+        } else {
+            divisor |= value << 8;
+            /* Linux virtual consoles accept the PIT divisor directly.
+               Bound the tone in case the runner is interrupted. */
+            if (terminal && (speaker & 3) == 3 &&
+                ioctl(STDOUT_FILENO, KDMKTONE, (2000u << 16) | divisor) < 0) {
+                putchar('\a');
+                fflush(stdout);
+            }
+        }
+        high = !high;
         return;
     default: tpc_trap("unsupported output port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }
