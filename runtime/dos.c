@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -48,7 +49,57 @@ static int read_key(void)
     do {
         count = read(STDIN_FILENO, &c, 1);
     } while (count < 0 && errno == EINTR);
+    if (!count)
+        errno = 0;
     return count == 1 ? c : EOF;
+}
+
+/* Crt uses BIOS reads for both ReadKey and its own line editor. Keep
+   DOS console and redirected-file calls independent of terminal mode. */
+static int bios_key(int peek)
+{
+    static int after_cr;
+    if (pending != EOF)
+        return peek ? pending : read_key();
+    struct termios saved;
+    int tty = tcgetattr(STDIN_FILENO, &saved) == 0;
+    if (tty) {
+        struct termios mode = saved;
+        mode.c_lflag &= ~(ICANON | ECHO | ISIG);
+        mode.c_iflag &= ~(ICRNL | IXON);
+        mode.c_cc[VMIN] = 1;
+        mode.c_cc[VTIME] = 0;
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &mode))
+            interrupt_error(0x16, "cannot set keyboard mode");
+    }
+    struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
+    int key;
+    do {
+        if (peek && (poll(&input, 1, 0) <= 0 || !(input.revents & (POLLIN | POLLHUP)))) {
+            key = EOF;
+            break;
+        }
+        key = read_key();
+        if (!tty && key == EOF && !errno)
+            exit(0);
+        if (!tty && key == '\n' && after_cr) {
+            after_cr = 0;
+            continue;
+        }
+        after_cr = key == '\r';
+        break;
+    } while (1);
+    if (tty)
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+    if (tty && key == 3)
+        exit(130);
+    if (key == '\n')
+        key = '\r';
+    if (key == 127)
+        key = 8;
+    if (peek)
+        pending = key;
+    return key;
 }
 
 static void dos_service(void)
@@ -166,17 +217,16 @@ static void native_service(uint8_t n)
         return;
     case 0x16:
         if (ah == 0 || ah == 0x10) {
-            int key = read_key();
+            int key = bios_key(0);
             if (key == EOF)
                 interrupt_error(n, "BIOS keyboard input unavailable");
             wregs[AX] = key;
             return;
         }
         if (ah == 1 || ah == 0x11) {
-            if (pending == EOF && key_ready())
-                pending = read_key();
-            ZF = pending == EOF;
-            wregs[AX] = ZF ? 0 : pending;
+            int key = bios_key(1);
+            ZF = key == EOF;
+            wregs[AX] = ZF ? 0 : key;
             return;
         }
         if (ah == 2) {
