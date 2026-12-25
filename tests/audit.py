@@ -312,6 +312,14 @@ def check_seam(site, raw, mnemonic, kind, code, starts):
         require(expected is not None and f"{{ dos_interrupt(0x{expected:02x}); }}" in action
                 and re.search(r"AH=\{[a-f0-9, ]*\}", code),
                 f"incorrect interrupt seam at {site:x}")
+    elif mnemonic == "cmp" and raw in (b"\x26\x3a\x1d", b"\x26\x3b\x1d"):
+        bits, dest, load = (8, "GetModRMRegB(24)", "GetMemB") if raw[1] == 0x3a else (
+            16, "wregs[BX]", "GetMemW")
+        require(action.startswith("{ if (sregs[ES] == 0x40) bios_refresh_ticks(); { "
+                                  f"uint{bits}_t dest = {dest}; uint{bits}_t src = "
+                                  f"(uint{bits}_t)({load}(ES, (uint16_t)(0x0000 + wregs[DI]))); "
+                                  f"CMP_{bits}(); }} }}"),
+                f"incorrect Crt clock poll at {site:x}")
     else:
         require(mnemonic == "mov" and raw.lstrip(b"\x3e") in (b"\xa1\x6c\0", b"\x8b\x06\x6c\0")
                 and action.startswith("{ bios_refresh_ticks(); wregs[AX] = GetMemW(DS, 0x6c); }"),

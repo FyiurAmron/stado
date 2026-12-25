@@ -16,6 +16,7 @@ pub struct Slice {
 pub enum Service {
     Interrupt { vector: u8, ah: Slice },
     BiosTicks,
+    CrtPoll,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -354,6 +355,16 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
                     ah: graph.slice(image, i.at, register("ah")),
                 }
             }
+            // Crt waits for a tick edge using BL or BX. The countdown
+            // loop uses BL; Delay reuses that loop with DI=0.
+            ("cmp", _)
+                if matches!(
+                    image.code.get(i.at..i.at + 5),
+                    Some([0x26, 0x3a | 0x3b, 0x1d, 0x74, 0xfb] | [0x26, 0x3a, 0x1d, 0x74, 0xf3])
+                ) && !relocated(image, i) =>
+            {
+                Service::CrtPoll
+            }
             (
                 "mov",
                 [Op::Reg(dst), Op::Mem {
@@ -402,6 +413,11 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
             // Read the runtime's BIOS data area without disturbing flags.
             Service::BiosTicks => {
                 "bios_refresh_ticks(); wregs[AX] = GetMemW(DS, 0x6c);".to_string()
+            }
+            Service::CrtPoll => {
+                // Sample at the same cost during calibration and Delay.
+                let cmp = crate::alu::lower(&plan.code[&site.at]).ok_or("invalid Crt poll")?;
+                format!("if (sregs[ES] == 0x40) bios_refresh_ticks(); {cmp}")
             }
         };
         let entries = site.entries;
@@ -525,6 +541,24 @@ mod tests {
         ] {
             assert!(retry_slice(helper, 0x3c, false).unknown);
         }
+    }
+
+    #[test]
+    fn crt_word_poll_refreshes_ticks_before_comparing_bx() {
+        let (image, mut plan) = decode(&[
+            0xbf, 0x6c, 0, 0x26, 0x8b, 0x1d, // DI=6c; MOV BX,ES:[DI]
+            0x26, 0x3b, 0x1d, 0x74, 0xfb, 0xc3, // CMP BX,ES:[DI]; JE poll
+        ]);
+        analyze(&image, &mut plan).unwrap();
+        let cmp = crate::alu::lower(&plan.code[&6]).unwrap();
+        assert!(plan
+            .seams
+            .get(&6)
+            .is_some_and(|body| body.starts_with(&format!(
+                "if (sregs[ES] == 0x40) bios_refresh_ticks(); {cmp}"
+            ))));
+        let (image, plan) = decode(&[0x26, 0x3b, 0x1d, 0x74, 0, 0xc3]);
+        assert!(sites(&image, &plan).unwrap().is_empty());
     }
 
     #[test]
