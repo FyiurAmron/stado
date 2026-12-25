@@ -90,6 +90,54 @@ static inline _Noreturn void arith_fault(int zero)
              (sregs[CS] - TPC_LOAD) * 16u + ip);
 }
 
+/* The 386 LongInt helpers mix word and dword accesses to the same GPRs. */
+static inline uint32_t reg32(unsigned r)
+{
+    return (uint32_t)high_words[r] << 16 | wregs[r];
+}
+
+static inline void set32(unsigned r, uint32_t v)
+{
+    high_words[r] = v >> 16;
+    wregs[r] = v;
+}
+
+static inline void shift16_left(unsigned r, uint16_t fill)
+{
+    CF = high_words[r] & 1;
+    high_words[r] = wregs[r];
+    wregs[r] = fill;
+    arith_szp(reg32(r), 1u << 31);
+}
+
+static inline void shift16_right(unsigned r, uint16_t fill)
+{
+    CF = wregs[r] >> 15;
+    wregs[r] = high_words[r];
+    high_words[r] = fill;
+    arith_szp(reg32(r), 1u << 31);
+}
+
+static inline void imul32(int32_t factor)
+{
+    int64_t product = (int64_t)(int32_t)reg32(AX) * factor;
+    set32(AX, product);
+    set32(DX, (uint64_t)product >> 32);
+    CF = OF = product < INT32_MIN || product > INT32_MAX;
+}
+
+static inline void idiv32(int32_t divisor)
+{
+    int64_t n = (uint64_t)reg32(DX) << 32 | reg32(AX);
+    if (!divisor || (n == INT64_MIN && divisor == -1))
+        arith_fault(!divisor);
+    int64_t q = n / divisor;
+    if (q < INT32_MIN || q > INT32_MAX)
+        arith_fault(0);
+    set32(AX, q);
+    set32(DX, n % divisor);
+}
+
 /* A high half >= divisor catches both unsigned overflow and zero.
    Leave AX, DX and flags intact on a fault. */
 static inline void i_divb(uint8_t divisor)

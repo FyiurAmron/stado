@@ -69,6 +69,17 @@ fn string_op(bytes: &[u8]) -> Option<String> {
     Some(format!("str_{name}({seg}, {rep});"))
 }
 
+fn dword(op: &Op) -> Option<&'static str> {
+    let Op::Reg(r) = op else { return None };
+    Some(match r.as_str() {
+        "eax" => "AX",
+        "ebx" => "BX",
+        "ecx" => "CX",
+        "edx" => "DX",
+        _ => return None,
+    })
+}
+
 pub fn lower(i: &Insn) -> Option<String> {
     if i.mnemonic.is_empty() || i.bytes.is_empty() {
         return None;
@@ -80,6 +91,19 @@ pub fn lower(i: &Insn) -> Option<String> {
         return Some(code);
     }
     let body = match (i.mnemonic.as_str(), i.ops.as_slice()) {
+        ("shl", [dst, Op::Imm(16)]) => format!("shift16_left({}, 0);", dword(dst)?),
+        ("shld", [dst, src, Op::Imm(16)]) => format!(
+            "shift16_left({}, high_words[{}]);",
+            dword(dst)?,
+            dword(src)?
+        ),
+        ("shrd", [dst, src, Op::Imm(16)]) => {
+            format!("shift16_right({}, wregs[{}]);", dword(dst)?, dword(src)?)
+        }
+        ("imul", [src]) => format!("imul32(reg32({}));", dword(src)?),
+        ("idiv", [src]) if dword(src).is_some() => format!("idiv32(reg32({}));", dword(src)?),
+        ("mov", [dst, src]) => format!("set32({}, reg32({}));", dword(dst)?, dword(src)?),
+        (_, []) if i.bytes == [0x66, 0x99] => "set32(DX, -(reg32(AX) >> 31));".into(),
         ("lcall" | "ljmp", ops) => far_transfer(i.mnemonic == "lcall", ops)?,
         ("retf", []) => "ip = PopWord(); sregs[CS] = PopWord();".into(),
         ("retf", [Op::Imm(count)]) => {

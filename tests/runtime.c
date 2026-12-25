@@ -9,6 +9,7 @@
 
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[4], ip;
+uint16_t high_words[4];
 int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 
 static void cpu(void)
@@ -165,10 +166,36 @@ static int divide(int word, int sign, unsigned d)
     return 1;
 }
 
+static void longint(void)
+{
+    set32(AX, 0x1234fffe);
+    wregs[DX] = 0xffff;
+    shift16_left(AX, 0);
+    shift16_right(AX, wregs[DX]);
+    assert(reg32(AX) == (uint32_t)-2 && SF && !ZF);
+    imul32(50000);
+    assert(reg32(AX) == (uint32_t)-100000 && reg32(DX) == UINT32_MAX && !OF);
+    shift16_left(DX, high_words[AX]);
+    assert(wregs[DX] == 0xfffe && wregs[AX] == 0x7960);
+    set32(DX, UINT32_MAX);
+    idiv32(7);
+    assert(reg32(AX) == (uint32_t)-14285 && reg32(DX) == (uint32_t)-5);
+    set32(AX, INT32_MAX);
+    imul32(2);
+    assert(CF && OF && reg32(DX) == 0 && reg32(AX) == 0xfffffffe);
+    set32(AX, 0);
+    set32(DX, 0x80000000);
+    if (!setjmp(handler)) {
+        idiv32(-1);
+        abort();
+    }
+}
+
 static void division(void)
 {
     sregs[CS] = TPC_LOAD + 1;
     ip = 3;
+    longint();
     const uint32_t cases[] = {0, 1, 32767, 32768, 65535, 65536, 0x7fffffff,
                               0x80000000, 0xffff7fff, 0xffff8000, 0xffffffff};
     for (int word = 0; word <= 1; ++word)

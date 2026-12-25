@@ -16,6 +16,7 @@ enum { AX, CX, DX, BX, SP, BP, SI, DI };
 enum { ES, CS, SS, DS };
 
 extern uint16_t wregs[8], sregs[4], ip;
+extern uint16_t high_words[4];
 extern uint8_t mem[1u << 20];
 extern int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 extern uint16_t dta_seg, dta_off;

@@ -8,6 +8,7 @@
 
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[4], ip;
+uint16_t high_words[4];
 int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 
 _Noreturn void tpc_trap(const char *reason, uint32_t site)
