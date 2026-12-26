@@ -1,3 +1,4 @@
+use crate::{Opcode, Prefixes, Reg};
 use std::collections::BTreeSet;
 
 /// Unrelocated MZ load image. Relocations identify the first byte of each word.
@@ -14,7 +15,8 @@ pub struct Image {
 pub struct Insn {
     pub at: usize,
     pub bytes: Vec<u8>,
-    pub mnemonic: String,
+    pub opcode: Opcode,
+    pub prefixes: Prefixes,
     pub ops: Vec<Op>,
     pub targets: Vec<usize>,
     pub fallthrough: bool,
@@ -23,14 +25,14 @@ pub struct Insn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
-    Reg(String),
+    Reg(Reg),
     /// Near branches carry a signed displacement relative to the next IP.
     Imm(i64),
     /// The segment includes the default; absent base or index names are empty.
     Mem {
-        seg: String,
-        base: String,
-        index: String,
+        seg: Reg,
+        base: Reg,
+        index: Reg,
         disp: i64,
         width: u8,
     },

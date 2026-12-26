@@ -2,7 +2,7 @@
 //! The decoder owns reachability. Check every instruction it retained, including
 //! entries discovered through tables that a direct walk from CS:IP would miss.
 
-use crate::{discover, lower, reloc, seam, Image, Insn, Op, Plan};
+use crate::{discover, lower, reloc, seam, Image, Insn, Op, Opcode, Plan, Reg};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -36,24 +36,41 @@ impl Report {
 fn writes_cs(i: &Insn) -> bool {
     // CS-relative reads are common in switch tables. Reject explicit stores
     // conservatively: the plan has no proof that an indexed store misses code.
-    let cs_mem = |op: &Op| matches!(op, Op::Mem { seg, .. } if seg == "cs");
-    match i.mnemonic.as_str() {
-        "xchg" => i.ops.iter().any(cs_mem),
-        "mov" | "pop" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "inc" | "dec"
-        | "neg" | "not" | "sal" | "sar" | "shl" | "shr" | "rol" | "ror" | "rcl" | "rcr" => {
-            i.ops.first().is_some_and(cs_mem)
-        }
+    let cs_mem = |op: &Op| matches!(op, Op::Mem { seg, .. } if *seg == Reg::CS);
+    match i.opcode {
+        Opcode::Xchg => i.ops.iter().any(cs_mem),
+        Opcode::Mov
+        | Opcode::Pop
+        | Opcode::Add
+        | Opcode::Adc
+        | Opcode::Sub
+        | Opcode::Sbb
+        | Opcode::And
+        | Opcode::Or
+        | Opcode::Xor
+        | Opcode::Inc
+        | Opcode::Dec
+        | Opcode::Neg
+        | Opcode::Not
+        | Opcode::Sal
+        | Opcode::Sar
+        | Opcode::Shl
+        | Opcode::Shr
+        | Opcode::Rol
+        | Opcode::Ror
+        | Opcode::Rcl
+        | Opcode::Rcr => i.ops.first().is_some_and(cs_mem),
         _ => false,
     }
 }
 
 fn check_edges(plan: &Plan, expected: &Plan, i: &Insn, next: usize, report: &mut Report) {
     let at = i.at;
-    let name = i.mnemonic.as_str();
-    let call = matches!(name, "call" | "lcall");
-    let jump = matches!(name, "jmp" | "ljmp");
-    let conditional = !jump && (name.starts_with('j') || name.starts_with("loop"));
-    let returns = matches!(name, "ret" | "retf" | "iret");
+    let name = i.opcode;
+    let call = name.is_call();
+    let jump = name.is_jump();
+    let conditional = name.conditional();
+    let returns = name.is_return();
 
     // CS:IP aliases can give one relative jump two different destinations.
     // Their low words agree, so a displacement check alone misses a lost edge.
@@ -87,8 +104,8 @@ fn check_edges(plan: &Plan, expected: &Plan, i: &Insn, next: usize, report: &mut
     if (jump || returns) && i.fallthrough {
         report.add("unexpected fallthrough", at, name);
     } else if !i.fallthrough
-        && !(jump || returns || matches!(name, "int" | "hlt"))
-        && !(name == "lcall" && expected.code.get(&at).is_some_and(|insn| !insn.fallthrough))
+        && !(jump || returns || matches!(name, Opcode::Int | Opcode::Hlt))
+        && !(name == Opcode::Lcall && expected.code.get(&at).is_some_and(|insn| !insn.fallthrough))
     {
         report.add("missing continuation", at, name);
     }
@@ -117,7 +134,8 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
         match plan.code.get(&at) {
             None => report.add("missing instruction", at, "reachable from discovery"),
             Some(i)
-                if i.mnemonic != decoded.mnemonic
+                if i.opcode != decoded.opcode
+                    || i.prefixes != decoded.prefixes
                     || i.ops != decoded.ops
                     || i.control != decoded.control
                     || i.fallthrough != decoded.fallthrough
@@ -166,7 +184,7 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
             continue;
         }
         if writes_cs(i) {
-            report.add("dynamic code", at, format!("{} {:?}", i.mnemonic, i.ops));
+            report.add("dynamic code", at, format!("{} {:?}", i.opcode, i.ops));
         }
         match reloc::patch(image, i) {
             Err(reason) => report.add("relocation", at, reason),
@@ -175,7 +193,7 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
                     report.add(
                         "unsupported instruction",
                         at,
-                        format!("{} {:?} {:02X?}", i.mnemonic, i.ops, i.bytes),
+                        format!("{} {:?} {:02X?}", i.opcode, i.ops, i.bytes),
                     );
                 }
             }
@@ -324,6 +342,15 @@ mod tests {
             .contains("unsupported instruction"));
         plan.seams.insert(0, ";".into());
         assert!(verify(&image, &plan).unwrap_err().contains("invalid seam"));
+    }
+
+    #[test]
+    fn rejects_stale_prefix_metadata() {
+        let (image, mut plan) = fixture(&[0xf3, 0xa5, 0xc3]);
+        plan.code.get_mut(&0).unwrap().prefixes.repeat = crate::Repeat::None;
+        assert!(verify(&image, &plan)
+            .unwrap_err()
+            .contains("invalid decode"));
     }
 
     #[test]

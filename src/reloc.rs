@@ -1,7 +1,7 @@
 //! DOS fixes words in one shared load module. Discovery uses the original
 //! bytes and image-relative targets; generated code and guest data must agree
 //! on the value of every word after loading, including data addressed via CS.
-use crate::{Image, Insn, Op, LOAD};
+use crate::{Image, Insn, Op, Opcode, LOAD};
 use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
 
@@ -55,7 +55,7 @@ pub fn patch(image: &Image, i: &Insn) -> Result<Insn, String> {
             // Far pointers encode offset first; the decoder exposes segment
             // first. Capstone's single immediate span cannot describe both.
             [Op::Imm(seg), Op::Imm(_)]
-                if matches!(i.mnemonic.as_str(), "lcall" | "ljmp")
+                if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp)
                     && at + 2 == end
                     && pos >= 3
                     && matches!(i.bytes[pos - 3], 0x9a | 0xea) =>

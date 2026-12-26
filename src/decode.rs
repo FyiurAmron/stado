@@ -1,43 +1,12 @@
 //! Recursive discovery in the unrelocated load image. Keep CS:IP until
 //! after relative target arithmetic: only IP wraps at a segment boundary.
-use crate::{Image, Insn, Op};
-use capstone::arch::x86::{ArchMode, X86Operand, X86OperandType};
+use crate::{Image, Insn, Op, Opcode, Reg};
+use capstone::arch::x86::{ArchMode, X86OperandType};
 use capstone::prelude::*;
 use std::collections::BTreeMap;
 
 fn linear(cs: u16, ip: u16) -> usize {
     usize::from(cs) * 16 + usize::from(ip)
-}
-
-fn operand(cs: &Capstone, op: X86Operand, far_pointer: bool) -> Option<Op> {
-    let name = |reg: RegId| {
-        if reg.0 == 0 {
-            Some(String::new())
-        } else {
-            cs.reg_name(reg)
-        }
-    };
-    match op.op_type {
-        X86OperandType::Reg(reg) if matches!(op.size, 1 | 2) => Some(Op::Reg(cs.reg_name(reg)?)),
-        X86OperandType::Imm(n) if matches!(op.size, 1 | 2) => Some(Op::Imm(n)),
-        X86OperandType::Mem(mem) if matches!(op.size, 1 | 2) || far_pointer => {
-            let base = name(mem.base())?;
-            let mut seg = name(mem.segment())?;
-            if seg.is_empty() {
-                seg = if base == "bp" { "ss" } else { "ds" }.into();
-            }
-            Some(Op::Mem {
-                seg,
-                base,
-                index: name(mem.index())?,
-                disp: mem.disp(),
-                // A far pointer is two words, including for LDS/LES where
-                // Capstone reports the destination register's size.
-                width: if far_pointer { 4 } else { op.size },
-            })
-        }
-        _ => None,
-    }
 }
 
 fn decode(cs: &Capstone, data: &[u8], ip: u16, out: &mut Insn) -> Option<()> {
@@ -47,8 +16,6 @@ fn decode(cs: &Capstone, data: &[u8], ip: u16, out: &mut Insn) -> Option<()> {
     out.bytes = bytes.to_vec();
 
     // Inspect raw prefixes: Capstone can silently discard redundant prefixes.
-    // REP string instructions retain the prefix in their mnemonic so that
-    // they can never be lowered as a single string operation.
     let mut body = bytes;
     let mut segment = false;
     let mut repeat = false;
@@ -61,22 +28,15 @@ fn decode(cs: &Capstone, data: &[u8], ip: u16, out: &mut Insn) -> Option<()> {
         }
         body = rest;
     }
-    let opcode = *body.first()?;
-    let mnemonic = match opcode {
-        // Capstone can report the 32-bit aliases even in Mode16.
-        0x98 => "cbw",
-        0x99 => "cwd",
-        // emu2 keeps the override active during do_popf's nested TF step.
-        0x9d if segment => return None,
-        // emu2 does not implement the extended opcode map.
-        0x0f => return None,
-        0xc4 | 0xc5 | 0x62 if !matches!(insn.mnemonic()?, "les" | "lds") => return None,
-        _ => insn.mnemonic()?,
-    };
-    if repeat && !(matches!(opcode, 0xa4..=0xa7 | 0xaa..=0xaf) && mnemonic.starts_with("rep")) {
+    let (opcode, prefixes, body) = crate::x86::decode(insn.id(), bytes)?;
+    match body.first()? {
+        0x0f if !opcode.is_jcc() => return None,
+        0xc4 | 0xc5 | 0x62 if !matches!(opcode, Opcode::Les | Opcode::Lds) => return None,
+        _ => {}
+    }
+    if repeat && !opcode.is_string() {
         return None;
     }
-
     let ops = match body {
         [0x9a | 0xea, a, b, c, d] => {
             let off = u16::from_le_bytes([*a, *b]);
@@ -86,28 +46,33 @@ fn decode(cs: &Capstone, data: &[u8], ip: u16, out: &mut Insn) -> Option<()> {
         // Read signed displacements from the encoding. Capstone's immediate
         // is an absolute branch destination, sometimes already wrapped.
         [0x70..=0x7f | 0xe0..=0xe3 | 0xeb, d] => vec![Op::Imm((*d as i8).into())],
-        [0xe8 | 0xe9, a, b] => vec![Op::Imm(i16::from_le_bytes([*a, *b]).into())],
+        [0xe8 | 0xe9, a, b] | [0x0f, 0x80..=0x8f, a, b] => {
+            vec![Op::Imm(i16::from_le_bytes([*a, *b]).into())]
+        }
         _ => {
             let detail = cs.insn_detail(insn).ok()?;
             let arch = detail.arch_detail();
-            let pointer = matches!(mnemonic, "les" | "lds" | "lcall" | "ljmp");
+            let pointer = matches!(
+                opcode,
+                Opcode::Les | Opcode::Lds | Opcode::Lcall | Opcode::Ljmp
+            );
             arch.x86()?
                 .operands()
-                .map(|op| operand(cs, op, pointer))
+                .map(|op| {
+                    if !matches!(op.size, 1 | 2)
+                        && !(pointer && matches!(op.op_type, X86OperandType::Mem(_)))
+                    {
+                        return None;
+                    }
+                    crate::operand::decode(op, pointer)
+                })
                 .collect::<Option<Vec<_>>>()?
         }
     };
-    out.control = mnemonic.starts_with('j')
-        || mnemonic.starts_with("loop")
-        // TF may execute the successor inside do_popf; IF requires an IRQ
-        // check back in the CPU loop before another translated instruction.
-        || mnemonic == "popf"
-        || matches!(
-            mnemonic,
-            "ljmp" | "call" | "lcall" | "ret" | "retf" | "iret" | "int" | "int3" | "into" | "hlt"
-        );
-    out.fallthrough = !matches!(mnemonic, "jmp" | "ljmp" | "ret" | "retf" | "iret" | "hlt");
-    out.mnemonic = mnemonic.into();
+    out.control = opcode.control();
+    out.fallthrough = !opcode.terminal();
+    out.opcode = opcode;
+    out.prefixes = prefixes;
     out.ops = ops;
     Some(())
 }
@@ -129,7 +94,8 @@ pub fn discover(image: &Image) -> BTreeMap<usize, Insn> {
         let mut i = Insn {
             at,
             bytes: vec![image.code[at]],
-            mnemonic: String::new(),
+            opcode: Opcode::Invalid,
+            prefixes: Default::default(),
             ops: Vec::new(),
             targets: Vec::new(),
             fallthrough: false,
@@ -141,9 +107,11 @@ pub fn discover(image: &Image) -> BTreeMap<usize, Insn> {
             continue;
         }
         let next = ip.wrapping_add(i.bytes.len() as u16);
-        let target = match (i.mnemonic.as_str(), i.ops.as_slice()) {
-            ("lcall" | "ljmp", [Op::Imm(s), Op::Imm(p)]) => Some((*s as u16, *p as u16)),
-            (m, [Op::Imm(d)]) if m.starts_with('j') || m.starts_with("loop") || m == "call" => {
+        let target = match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Lcall | Opcode::Ljmp, [Op::Imm(s), Op::Imm(p)]) => {
+                Some((*s as u16, *p as u16))
+            }
+            (m, [Op::Imm(d)]) if m.conditional() || m == Opcode::Jmp || m == Opcode::Call => {
                 Some((seg, next.wrapping_add(*d as u16)))
             }
             _ => None,
@@ -209,9 +177,10 @@ mod tests {
     fn popf_ends_block_but_discovers_successor() {
         let map = discover(&image(&[0x9d, 0xc3]));
         assert!(map[&0].control && map[&0].fallthrough);
-        assert_eq!(map[&1].mnemonic, "ret");
+        assert_eq!(map[&1].opcode, Opcode::Ret);
         let prefixed = discover(&image(&[0x26, 0x9d, 0xc3]));
-        assert!(prefixed[&0].mnemonic.is_empty());
+        assert_eq!(prefixed[&0].opcode, Opcode::Popf);
+        assert_eq!(prefixed[&2].opcode, Opcode::Ret);
     }
 
     #[test]
@@ -219,31 +188,32 @@ mod tests {
         let map = discover(&image(&[0xff, 0xd0, 0xcd, 0x21, 0xff, 0xe3, 0x90]));
         assert_eq!(map.len(), 3);
         assert!(map.values().all(|i| i.control && i.targets.is_empty()));
-        assert_eq!(map[&0].ops, [Op::Reg("ax".into())]);
+        assert_eq!(map[&0].ops, [Op::Reg(Reg::AX)]);
         assert!(!map[&4].fallthrough);
     }
 
     #[test]
     fn preserves_16_bit_addressing_and_explicit_segments() {
         let map = discover(&image(&[0x8b, 0x42, 0xff, 0x26, 0x8a, 0x03, 0x8b, 0x07]));
-        let mem = |seg: &str, base: &str, index: &str, disp, width| Op::Mem {
-            seg: seg.into(),
-            base: base.into(),
-            index: index.into(),
+        let mem = |seg, base, index, disp, width| Op::Mem {
+            seg,
+            base,
+            index,
             disp,
             width,
         };
-        assert_eq!(map[&0].ops[1], mem("ss", "bp", "si", -1, 2));
-        assert_eq!(map[&3].ops[1], mem("es", "bp", "di", 0, 1));
-        assert_eq!(map[&6].ops[1], mem("ds", "bx", "", 0, 2));
+        assert_eq!(map[&0].ops[1], mem(Reg::SS, Reg::BP, Reg::SI, -1, 2));
+        assert_eq!(map[&3].ops[1], mem(Reg::ES, Reg::BP, Reg::DI, 0, 1));
+        assert_eq!(map[&6].ops[1], mem(Reg::DS, Reg::BX, Reg::Absent, 0, 2));
     }
 
     #[test]
     fn preserves_rep_strings_and_normalizes_sign_extensions() {
         let map = discover(&image(&[0xf3, 0xab, 0x98, 0x99]));
-        assert_eq!(map[&0].mnemonic, "rep stosw");
-        assert_eq!(map[&2].mnemonic, "cbw");
-        assert_eq!(map[&3].mnemonic, "cwd");
+        assert_eq!(map[&0].opcode, Opcode::Stosw);
+        assert_eq!(map[&0].prefixes.repeat, crate::Repeat::Rep);
+        assert_eq!(map[&2].opcode, Opcode::Cbw);
+        assert_eq!(map[&3].opcode, Opcode::Cwd);
     }
 
     #[test]
@@ -257,7 +227,7 @@ mod tests {
         ] {
             let map = discover(&image(bytes));
             assert_eq!(map.len(), 1);
-            assert!(map[&0].mnemonic.is_empty());
+            assert!(map[&0].opcode == Opcode::Invalid);
             assert!(!map[&0].fallthrough && map[&0].targets.is_empty());
         }
     }

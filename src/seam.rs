@@ -1,7 +1,7 @@
 //! Locate host-service boundaries on the decoded graph. The AH slice and
 //! enclosing call targets are evidence for rewiring, never permission to
 //! skip guest setup, retry branches, flag tests or register restoration.
-use crate::{Image, Insn, Op, Plan};
+use crate::{Image, Insn, Op, Opcode, Plan, Reg};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -45,9 +45,9 @@ impl<'a> Graph<'a> {
             }
             let extra = plan.indirect.get(&i.at).into_iter().flatten();
             let targets = i.targets.iter().chain(extra);
-            match i.mnemonic.as_str() {
-                "call" | "lcall" => entries.extend(targets),
-                "ret" | "retf" | "iret" => {}
+            match i.opcode {
+                Opcode::Call | Opcode::Lcall => entries.extend(targets),
+                Opcode::Ret | Opcode::Retf | Opcode::Iret => {}
                 _ => {
                     for &target in targets {
                         pred.entry(target).or_default().push(i.at);
@@ -79,7 +79,7 @@ impl<'a> Graph<'a> {
         wrappers
     }
 
-    fn slice(&self, image: &Image, site: usize, input: Lane<'a>) -> Slice {
+    fn slice(&self, image: &Image, site: usize, input: Lane) -> Slice {
         let mut slice = Slice::default();
         let mut retry = false;
         let mut seen = BTreeSet::new();
@@ -97,8 +97,8 @@ impl<'a> Graph<'a> {
             };
             for &p in pred {
                 let i = &self.plan.code[&p];
-                if lane == register("bh")
-                    && input == register("ah")
+                if lane == register(Reg::BH)
+                    && input == register(Reg::AH)
                     && self.retry_edge(image, site, at, i)
                 {
                     retry = true;
@@ -126,7 +126,7 @@ impl<'a> Graph<'a> {
     // so do not simply propagate registers across arbitrary root addresses.
     fn retry_edge(&self, image: &Image, site: usize, copy: usize, branch: &Insn) -> bool {
         let code = &self.plan.code;
-        if branch.mnemonic != "jb" || branch.targets != [copy] || relocated(image, branch)
+        if branch.opcode != Opcode::Jb || branch.targets != [copy] || relocated(image, branch)
             || code[&copy].bytes != [0x8b, 0xc3] // MOV AX,BX
             || code[&site].bytes != [0xcd, 0x21]
             || self.pred[&site] != [copy]
@@ -147,7 +147,7 @@ impl<'a> Graph<'a> {
             if relocated(image, i) || self.plan.indirect.contains_key(p) {
                 return false;
             }
-            if i.mnemonic == "call" {
+            if i.opcode == Opcode::Call {
                 let [target] = i.targets.as_slice() else {
                     return false;
                 };
@@ -156,7 +156,11 @@ impl<'a> Graph<'a> {
                 }
                 helper = true;
             } else if self.plan.roots.contains(&at)
-                || (*p != site && !matches!(i.mnemonic.as_str(), "cld" | "jb" | "cmp" | "jne"))
+                || (*p != site
+                    && !matches!(
+                        i.opcode,
+                        Opcode::Cld | Opcode::Jb | Opcode::Cmp | Opcode::Jne
+                    ))
             {
                 return false;
             }
@@ -203,8 +207,8 @@ impl<'a> Graph<'a> {
                 return false;
             }
             let next = at + i.bytes.len();
-            match i.mnemonic.as_str() {
-                "pop" | "ret" => {
+            match i.opcode {
+                Opcode::Pop | Opcode::Ret => {
                     for (n, &op) in pops.iter().chain([0xc3].iter()).enumerate() {
                         let Some(j) = self.plan.code.get(&(at + n)) else {
                             return false;
@@ -216,7 +220,7 @@ impl<'a> Graph<'a> {
                     returned = true;
                     continue;
                 }
-                "call" if !pops.is_empty() && i.bytes.first() == Some(&0xe8) => {
+                Opcode::Call if !pops.is_empty() && i.bytes.first() == Some(&0xe8) => {
                     let [target] = i.targets.as_slice() else {
                         return false;
                     };
@@ -224,23 +228,24 @@ impl<'a> Graph<'a> {
                         return false;
                     }
                 }
-                "je" | "jne" | "jmp" => {
+                Opcode::Je | Opcode::Jne | Opcode::Jmp => {
                     let [target] = i.targets.as_slice() else {
                         return false;
                     };
                     pending.push(*target);
                 }
-                "cmp" | "cld" | "stc" => {}
-                "mov" | "lea" | "xor" | "or"
+                Opcode::Cmp | Opcode::Cld | Opcode::Stc => {}
+                Opcode::Mov | Opcode::Lea | Opcode::Xor | Opcode::Or
                     if matches!(i.ops.first(),
-                    Some(Op::Reg(r)) if matches!(r.as_str(), "bl" | "bh" | "bx" | "di" | "ah")) => {
-                }
-                "xchg"
+                    Some(Op::Reg(r)) if matches!(*r, Reg::BL | Reg::BH | Reg::BX | Reg::DI | Reg::AH)) =>
+                    {}
+                Opcode::Xchg
                     if !pops.is_empty()
                         && matches!(i.ops.as_slice(),
                     [Op::Mem { seg, base, index, width: 2, .. }, Op::Reg(r)]
-                        if seg == "ds" && base == "di" && index.is_empty() && r == "bx") => {}
-                "int"
+                        if *seg == Reg::DS && *base == Reg::DI && *index == Reg::Absent && *r == Reg::BX) =>
+                    {}
+                Opcode::Int
                     if pops.is_empty()
                         && i.bytes == [0xcd, 0x21]
                         && at == start + 2
@@ -267,45 +272,62 @@ fn relocated(image: &Image, i: &Insn) -> bool {
 // Keep byte aliases distinct: a write to AL leaves AH intact, whereas a
 // write to AX defines both. DS tracking needs a full word for the BDA.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Lane<'a>(&'a str, u16);
+struct Lane(Reg, u16);
 
-fn register(name: &str) -> Lane<'_> {
+fn register(name: Reg) -> Lane {
     match name {
-        "ah" => Lane("ax", 0xff00),
-        "al" => Lane("ax", 0xff),
-        "bh" => Lane("bx", 0xff00),
-        "bl" => Lane("bx", 0xff),
-        "ch" => Lane("cx", 0xff00),
-        "cl" => Lane("cx", 0xff),
-        "dh" => Lane("dx", 0xff00),
-        "dl" => Lane("dx", 0xff),
+        Reg::AH => Lane(Reg::AX, 0xff00),
+        Reg::AL => Lane(Reg::AX, 0xff),
+        Reg::BH => Lane(Reg::BX, 0xff00),
+        Reg::BL => Lane(Reg::BX, 0xff),
+        Reg::CH => Lane(Reg::CX, 0xff00),
+        Reg::CL => Lane(Reg::CX, 0xff),
+        Reg::DH => Lane(Reg::DX, 0xff00),
+        Reg::DL => Lane(Reg::DX, 0xff),
         _ => Lane(name, 0xffff),
     }
 }
 
-enum Source<'a> {
-    From(Lane<'a>),
+enum Source {
+    From(Lane),
     Constant(u16),
     Unknown,
 }
 
-fn source<'a>(i: &'a Insn, lane: Lane<'a>) -> Source<'a> {
-    let m = i.mnemonic.as_str();
+fn source(i: &Insn, lane: Lane) -> Source {
+    let m = i.opcode;
     match m {
-        "cmp" | "test" | "cld" | "nop" | "cli" | "sti" | "ljmp" => return Source::From(lane),
-        _ if m.starts_with('j') => return Source::From(lane),
-        "push" | "pop" if lane.0 == "sp" => return Source::Unknown,
-        "push" => return Source::From(lane),
-        "lds" if lane.0 == "ds" => return Source::Unknown,
-        "les" if lane.0 == "es" => return Source::Unknown,
-        "mov" | "lds" | "les" | "pop" | "xor" | "sub" | "add" | "inc" | "dec" | "lea" | "and"
-        | "or" | "xchg" => {}
+        Opcode::Cmp
+        | Opcode::Test
+        | Opcode::Cld
+        | Opcode::Nop
+        | Opcode::Cli
+        | Opcode::Sti
+        | Opcode::Ljmp => return Source::From(lane),
+        _ if m.is_jcc() || m == Opcode::Jmp => return Source::From(lane),
+        Opcode::Push | Opcode::Pop if lane.0 == Reg::SP => return Source::Unknown,
+        Opcode::Push => return Source::From(lane),
+        Opcode::Lds if lane.0 == Reg::DS => return Source::Unknown,
+        Opcode::Les if lane.0 == Reg::ES => return Source::Unknown,
+        Opcode::Mov
+        | Opcode::Lds
+        | Opcode::Les
+        | Opcode::Pop
+        | Opcode::Xor
+        | Opcode::Sub
+        | Opcode::Add
+        | Opcode::Inc
+        | Opcode::Dec
+        | Opcode::Lea
+        | Opcode::And
+        | Opcode::Or
+        | Opcode::Xchg => {}
         _ => return Source::Unknown,
     }
-    let destinations = if m == "xchg" { 2 } else { 1 };
+    let destinations = if m == Opcode::Xchg { 2 } else { 1 };
     for (idx, op) in i.ops.iter().take(destinations).enumerate() {
         let Op::Reg(name) = op else { continue };
-        let Lane(dst, mask) = register(name);
+        let Lane(dst, mask) = register(*name);
         if lane.0 != dst || lane.1 & mask == 0 {
             continue;
         }
@@ -313,18 +335,18 @@ fn source<'a>(i: &'a Insn, lane: Lane<'a>) -> Source<'a> {
             return Source::Unknown;
         }
         let rhs = i.ops.get(1 - idx);
-        if matches!(m, "xor" | "sub") && Some(op) == rhs {
+        if matches!(m, Opcode::Xor | Opcode::Sub) && Some(op) == rhs {
             return Source::Constant(0);
         }
         // Express the wanted bits relative to the written operand, then
         // project them into the source register (e.g. MOV AH, BL).
         let wanted = lane.1 >> mask.trailing_zeros();
         return match (m, rhs) {
-            ("mov", Some(Op::Imm(n))) => {
+            (Opcode::Mov, Some(Op::Imm(n))) => {
                 Source::Constant((*n as u16 & wanted) >> wanted.trailing_zeros())
             }
-            ("mov" | "xchg", Some(Op::Reg(src))) => {
-                let Lane(reg, bits) = register(src);
+            (Opcode::Mov | Opcode::Xchg, Some(Op::Reg(src))) => {
+                let Lane(reg, bits) = register(*src);
                 Source::From(Lane(reg, wanted << bits.trailing_zeros()))
             }
             _ => Source::Unknown,
@@ -339,11 +361,11 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
     let graph = Graph::new(image, plan);
     let mut sites = Vec::new();
     for i in plan.code.values() {
-        let service = match (i.mnemonic.as_str(), i.ops.as_slice()) {
-            ("int" | "int3", ops) => {
+        let service = match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Int | Opcode::Int3, ops) => {
                 let vector = match ops {
                     [Op::Imm(n)] => u8::try_from(*n).ok(),
-                    [] if i.mnemonic == "int3" => Some(3),
+                    [] if i.opcode == Opcode::Int3 => Some(3),
                     _ => None,
                 }
                 .ok_or_else(|| format!("invalid interrupt at {:x}", i.at))?;
@@ -352,12 +374,12 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
                 }
                 Service::Interrupt {
                     vector,
-                    ah: graph.slice(image, i.at, register("ah")),
+                    ah: graph.slice(image, i.at, register(Reg::AH)),
                 }
             }
             // Crt waits for a tick edge using BL or BX. The countdown
             // loop uses BL; Delay reuses that loop with DI=0.
-            ("cmp", _)
+            (Opcode::Cmp, _)
                 if matches!(
                     image.code.get(i.at..i.at + 5),
                     Some([0x26, 0x3a | 0x3b, 0x1d, 0x74, 0xfb] | [0x26, 0x3a, 0x1d, 0x74, 0xf3])
@@ -366,7 +388,7 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
                 Service::CrtPoll
             }
             (
-                "mov",
+                Opcode::Mov,
                 [Op::Reg(dst), Op::Mem {
                     seg,
                     base,
@@ -374,13 +396,13 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
                     disp: 0x6c,
                     width: 2,
                 }],
-            ) if dst == "ax"
-                && seg == "ds"
-                && base.is_empty()
-                && index.is_empty()
+            ) if *dst == Reg::AX
+                && *seg == Reg::DS
+                && *base == Reg::Absent
+                && *index == Reg::Absent
                 && !relocated(image, i) =>
             {
-                let ds = graph.slice(image, i.at, register("ds"));
+                let ds = graph.slice(image, i.at, register(Reg::DS));
                 if ds.unknown || ds.values != BTreeSet::from([0x40]) {
                     continue;
                 }

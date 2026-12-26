@@ -1,32 +1,32 @@
-//! Integer operations in the scope of emu2's cpu.c.
+//! Lower integer arithmetic, bit operations, shifts and rotates to C.
 
-use crate::{operand, Insn, Op};
+use crate::{operand, Insn, Op, Opcode, Reg};
 
 fn data_width(op: &Op) -> Option<u8> {
     if let Op::Reg(name) = op {
-        if matches!(name.as_str(), "cs" | "ds" | "es" | "ss") {
+        if matches!(*name, Reg::CS | Reg::DS | Reg::ES | Reg::SS) {
             return None;
         }
     }
     operand::width(op).filter(|w| matches!(w, 1 | 2))
 }
 
-fn shift_selector(name: &str) -> Option<u8> {
+fn shift_selector(name: Opcode) -> Option<u8> {
     // The shift helpers inspect only bits 3..5 of ModRM.
     Some(match name {
-        "rol" => 0x00,
-        "ror" => 0x08,
-        "rcl" => 0x10,
-        "rcr" => 0x18,
-        "shl" | "sal" => 0x20,
-        "shr" => 0x28,
-        "sar" => 0x38,
+        Opcode::Rol => 0x00,
+        Opcode::Ror => 0x08,
+        Opcode::Rcl => 0x10,
+        Opcode::Rcr => 0x18,
+        Opcode::Shl | Opcode::Sal => 0x20,
+        Opcode::Shr => 0x28,
+        Opcode::Sar => 0x38,
         _ => return None,
     })
 }
 
-fn multiply(signed: bool, bits: u8, suffix: &str) -> String {
-    // F6/F7 set ZF from the entire product, SF and PF from its low half.
+fn multiply(signed: bool, bits: u8) -> String {
+    // MUL and IMUL define CF and OF. Leave the undefined flags alone.
     let wide = 2 * bits;
     let product = if signed {
         format!("(int{bits}_t)dest * (int{bits}_t)wregs[AX]")
@@ -43,17 +43,13 @@ fn multiply(signed: bool, bits: u8, suffix: &str) -> String {
     } else {
         format!("result > UINT{bits}_MAX")
     };
-    format!(
-        "uint{wide}_t result = {product}; wregs[AX] = result; {high} \
-         SetSF{suffix}(result); SetPF(result); ZF = !result; CF = OF = ({overflow});"
-    )
+    format!("uint{wide}_t result = {product}; wregs[AX] = result; {high} CF = OF = ({overflow});")
 }
 
-/// Use the interpreter's typed `dest` and `src` locals so its flag macros
-/// see exactly the same truncation, including sign-extended immediates.
+/// Truncate operands to the guest operation width before computing flags.
 pub fn lower(i: &Insn) -> Option<String> {
-    let name = i.mnemonic.as_str();
-    if matches!(name, "daa" | "das" | "aaa" | "aas") && i.ops.is_empty() {
+    let name = i.opcode;
+    if matches!(name, Opcode::Daa | Opcode::Das | Opcode::Aaa | Opcode::Aas) && i.ops.is_empty() {
         return Some(format!("{{ i_{name}(); }}"));
     }
     let (dst, rest) = i.ops.split_first()?;
@@ -63,41 +59,52 @@ pub fn lower(i: &Insn) -> Option<String> {
     let ty = format!("uint{bits}_t");
     let mut body = format!("{ty} dest = {};", operand::read(dst)?);
     match (name, rest) {
-        ("add" | "adc" | "sub" | "sbb" | "cmp" | "and" | "or" | "xor" | "test", [src]) => {
+        (
+            Opcode::Add
+            | Opcode::Adc
+            | Opcode::Sub
+            | Opcode::Sbb
+            | Opcode::Cmp
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Xor
+            | Opcode::Test,
+            [src],
+        ) => {
             if matches!((dst, src), (Op::Mem { .. }, Op::Mem { .. }))
                 || (!matches!(src, Op::Imm(_)) && data_width(src)? != width)
             {
                 return None;
             }
             let value = operand::read(src)?;
-            let op = name.to_ascii_uppercase();
+            let op = name.name().to_ascii_uppercase();
             body.push_str(&format!(" {ty} src = ({ty})({value}); {op}_{bits}();"));
-            if matches!(name, "cmp" | "test") {
+            if matches!(name, Opcode::Cmp | Opcode::Test) {
                 return Some(format!("{{ {body} }}"));
             }
         }
-        ("inc" | "dec" | "neg", []) => {
-            // INC/DEC preserve CF. AF in these handlers is a mask in emu2.
+        (Opcode::Inc | Opcode::Dec | Opcode::Neg, []) => {
+            // INC/DEC preserve CF. Bit 4 records the low nibble carry.
             let sign = 1u16 << (bits - 1);
             let (expr, overflow) = match name {
-                "inc" => ("dest + 1", sign),
-                "dec" => ("dest - 1", sign - 1),
+                Opcode::Inc => ("dest + 1", sign),
+                Opcode::Dec => ("dest - 1", sign - 1),
                 _ => ("-dest", sign),
             };
             body.push_str(&format!(
                 " {ty} old = dest; dest = {expr}; OF = (dest == {overflow}); \
                  AF = (old ^ dest) & 0x10; SetZF{suffix}(dest); SetSF{suffix}(dest); SetPF(dest);"
             ));
-            if name == "neg" {
+            if name == Opcode::Neg {
                 body.push_str(" CF = (dest != 0);");
             }
         }
-        ("not", []) => body.push_str(" dest = ~dest;"),
-        ("mul" | "imul", []) => {
-            let product = multiply(name == "imul", bits, suffix);
+        (Opcode::Not, []) => body.push_str(" dest = ~dest;"),
+        (Opcode::Mul | Opcode::Imul, []) => {
+            let product = multiply(name == Opcode::Imul, bits);
             return Some(format!("{{ {body} {product} }}"));
         }
-        ("imul", [src, Op::Imm(mult @ -32768..=65535)])
+        (Opcode::Imul, [src, Op::Imm(mult @ -32768..=65535)])
             if matches!(dst, Op::Reg(_)) && width == 2 =>
         {
             if data_width(src)? != 2 {
@@ -111,7 +118,7 @@ pub fn lower(i: &Insn) -> Option<String> {
             let selector = shift_selector(name)?;
             let count = match count {
                 Op::Imm(n @ 0..=255) => n.to_string(),
-                Op::Reg(reg) if reg == "cl" => operand::read(count)?,
+                Op::Reg(reg) if *reg == Reg::CL => operand::read(count)?,
                 _ => return None,
             };
             let size = suffix.to_ascii_lowercase();
@@ -130,15 +137,16 @@ pub fn lower(i: &Insn) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn reg(name: &str) -> Op {
-        Op::Reg(name.into())
+    fn reg(name: Reg) -> Op {
+        Op::Reg(name)
     }
 
-    fn emit(name: &str, ops: Vec<Op>) -> Option<String> {
+    fn emit(name: Opcode, ops: Vec<Op>) -> Option<String> {
         lower(&Insn {
             at: 0,
             bytes: vec![],
-            mnemonic: name.into(),
+            opcode: name,
+            prefixes: Default::default(),
             ops,
             targets: vec![],
             fallthrough: true,
@@ -148,51 +156,64 @@ mod tests {
 
     #[test]
     fn typed_macros_and_writeback() {
-        for (dst, bits) in [(reg("ah"), 8), (reg("bx"), 16)] {
+        for (dst, bits) in [(reg(Reg::AH), 8), (reg(Reg::BX), 16)] {
             let write = operand::write(&dst, "dest").unwrap();
             for name in [
-                "add", "adc", "sub", "sbb", "and", "or", "xor", "cmp", "test",
+                Opcode::Add,
+                Opcode::Adc,
+                Opcode::Sub,
+                Opcode::Sbb,
+                Opcode::And,
+                Opcode::Or,
+                Opcode::Xor,
+                Opcode::Cmp,
+                Opcode::Test,
             ] {
                 let c = emit(name, vec![dst.clone(), Op::Imm(-1)]).unwrap();
                 assert!(c.contains(&format!("uint{bits}_t src")));
-                assert!(c.contains(&format!("{}_{bits}();", name.to_ascii_uppercase())));
-                assert_eq!(c.contains(&write), !matches!(name, "cmp" | "test"));
+                assert!(c.contains(&format!("{}_{bits}();", name.name().to_ascii_uppercase())));
+                assert_eq!(
+                    c.contains(&write),
+                    !matches!(name, Opcode::Cmp | Opcode::Test)
+                );
             }
         }
     }
 
     #[test]
     fn carry_and_shift_forms() {
-        for name in ["inc", "dec", "not"] {
-            assert!(!emit(name, vec![reg("ax")]).unwrap().contains("CF"));
+        for name in [Opcode::Inc, Opcode::Dec, Opcode::Not] {
+            assert!(!emit(name, vec![reg(Reg::AX)]).unwrap().contains("CF"));
         }
-        assert!(emit("neg", vec![reg("al")]).unwrap().contains("CF ="));
-        assert!(emit("rcr", vec![reg("cl"), reg("cl")])
+        assert!(emit(Opcode::Neg, vec![reg(Reg::AL)])
+            .unwrap()
+            .contains("CF ="));
+        assert!(emit(Opcode::Rcr, vec![reg(Reg::CL), reg(Reg::CL)])
             .unwrap()
             .contains("shifts_b(dest, 24,"));
-        assert!(emit("sar", vec![reg("bx"), Op::Imm(0)])
+        assert!(emit(Opcode::Sar, vec![reg(Reg::BX), Op::Imm(0)])
             .unwrap()
             .contains("shifts_w(dest, 56, 0)"));
     }
 
     #[test]
     fn implicit_and_explicit_products() {
-        let byte = emit("mul", vec![reg("ah")]).unwrap();
+        let byte = emit(Opcode::Mul, vec![reg(Reg::AH)]).unwrap();
         assert!(byte.contains("wregs[AX] = result"));
         assert!(!byte.contains("wregs[DX]"));
-        let word = emit("imul", vec![reg("dx")]).unwrap();
+        let word = emit(Opcode::Imul, vec![reg(Reg::DX)]).unwrap();
         assert!(word.contains("wregs[DX] = result >> 16"));
-        let immediate = emit("imul", vec![reg("bx"), reg("ax"), Op::Imm(-2)]).unwrap();
+        let immediate = emit(Opcode::Imul, vec![reg(Reg::BX), reg(Reg::AX), Op::Imm(-2)]).unwrap();
         assert!(immediate.contains("IMUL_2;"));
-        assert!(immediate.contains(&operand::write(&reg("bx"), "dest").unwrap()));
+        assert!(immediate.contains(&operand::write(&reg(Reg::BX), "dest").unwrap()));
     }
 
     #[test]
     fn defer_unsupported_forms() {
-        assert!(emit("add", vec![reg("ax"), reg("bl")]).is_none());
-        assert!(emit("inc", vec![reg("ds")]).is_none());
-        assert!(emit("shl", vec![reg("al"), reg("dl")]).is_none());
-        assert!(emit("imul", vec![reg("ax"), reg("bx")]).is_none());
-        assert!(emit("idiv", vec![reg("bx")]).is_none());
+        assert!(emit(Opcode::Add, vec![reg(Reg::AX), reg(Reg::BL)]).is_none());
+        assert!(emit(Opcode::Inc, vec![reg(Reg::DS)]).is_none());
+        assert!(emit(Opcode::Shl, vec![reg(Reg::AL), reg(Reg::DL)]).is_none());
+        assert!(emit(Opcode::Imul, vec![reg(Reg::AX), reg(Reg::BX)]).is_none());
+        assert!(emit(Opcode::Idiv, vec![reg(Reg::BX)]).is_none());
     }
 }

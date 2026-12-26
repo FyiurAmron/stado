@@ -1,8 +1,8 @@
 //! Static recursive descent in the unrelocated load module. Decode once per
 //! byte offset but propagate edges once per CS:IP: aliases can wrap differently.
 
-use crate::{Code, Image, Insn, Op, Plan};
-use capstone::arch::x86::{ArchMode, X86Operand, X86OperandType};
+use crate::{Code, Image, Insn, Op, Opcode, Plan};
+use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,51 +20,13 @@ fn in_segment(seg: u16, at: usize) -> Option<Address> {
 
 // Decode operands even when lowering is unavailable. In particular, x87
 // memory operands can exceed two bytes.
-fn operand(cs: &Capstone, op: X86Operand, pointer: bool) -> Option<Op> {
-    let name = |reg: RegId| {
-        if reg.0 == 0 {
-            Some(String::new())
-        } else {
-            cs.reg_name(reg)
-        }
-    };
-    match op.op_type {
-        X86OperandType::Reg(reg) => Some(Op::Reg(cs.reg_name(reg)?)),
-        X86OperandType::Imm(n) => Some(Op::Imm(n)),
-        X86OperandType::Mem(mem) => {
-            let base = name(mem.base())?;
-            let mut seg = name(mem.segment())?;
-            if seg.is_empty() {
-                seg = if base == "bp" { "ss" } else { "ds" }.into();
-            }
-            Some(Op::Mem {
-                seg,
-                base,
-                index: name(mem.index())?,
-                disp: mem.disp(),
-                width: if pointer { 4 } else { op.size },
-            })
-        }
-        X86OperandType::Invalid => None,
-    }
-}
-
 fn decode(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
     let raw = cs
         .disasm_count(&data[at..data.len().min(at + 15)], 0, 1)
         .ok()?;
     let insn = raw.first()?;
     let bytes = insn.bytes();
-    let mut body = bytes;
-    while let [0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3, rest @ ..] = body {
-        body = rest;
-    }
-    let word = !bytes[..bytes.len() - body.len()].contains(&0x66);
-    let mnemonic = match body.first()? {
-        0x98 if word => "cbw",
-        0x99 if word => "cwd",
-        _ => insn.mnemonic()?,
-    };
+    let (opcode, prefixes, body) = crate::x86::decode(insn.id(), bytes)?;
     // Capstone reports absolute near destinations and its far immediate
     // formatting varies by value. Read both directly from their encodings.
     let ops = match body {
@@ -79,39 +41,36 @@ fn decode(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
         _ => {
             let detail = cs.insn_detail(insn).ok()?;
             let arch = detail.arch_detail();
-            let pointer = matches!(mnemonic, "les" | "lds" | "lcall" | "ljmp");
+            let pointer = matches!(
+                opcode,
+                Opcode::Les | Opcode::Lds | Opcode::Lcall | Opcode::Ljmp
+            );
             arch.x86()?
                 .operands()
-                .map(|op| operand(cs, op, pointer))
+                .map(|op| crate::operand::decode(op, pointer))
                 .collect::<Option<_>>()?
         }
     };
-    let terminal = matches!(mnemonic, "jmp" | "ljmp" | "ret" | "retf" | "iret" | "hlt")
+    let terminal = opcode.terminal()
         || body == [0xcd, 0x20]
         // TPC's exit is immediately followed by an inline option table.
         || (body == [0xcd, 0x21] && data[..at].ends_with(&[0xb4, 0x4c]));
-    let control = terminal
-        || mnemonic.starts_with('j')
-        || mnemonic.starts_with("loop")
-        || matches!(
-            mnemonic,
-            "popf" | "call" | "lcall" | "int" | "int3" | "into"
-        );
     Some(Insn {
         at,
         bytes: bytes.to_vec(),
-        mnemonic: mnemonic.into(),
+        opcode,
+        prefixes,
         ops,
         targets: Vec::new(),
         fallthrough: !terminal,
-        control,
+        control: opcode.control(),
     })
 }
 
 fn direct(i: &Insn, next: Address) -> Option<Address> {
-    match (i.mnemonic.as_str(), i.ops.as_slice()) {
-        ("lcall" | "ljmp", [Op::Imm(s), Op::Imm(p)]) => Some((*s as u16, *p as u16)),
-        (m, [Op::Imm(d)]) if m.starts_with('j') || m.starts_with("loop") || m == "call" => {
+    match (i.opcode, i.ops.as_slice()) {
+        (Opcode::Lcall | Opcode::Ljmp, [Op::Imm(s), Op::Imm(p)]) => Some((*s as u16, *p as u16)),
+        (m, [Op::Imm(d)]) if m.conditional() || m == Opcode::Jmp || m == Opcode::Call => {
             Some((next.0, next.1.wrapping_add(*d as u16)))
         }
         _ => None,
@@ -160,7 +119,7 @@ fn pascal_exit(cs: &Capstone, image: &Image, entry: Address) -> bool {
             return false;
         };
         let next = (seg, next_ip);
-        if i.mnemonic.starts_with('j') || i.mnemonic.starts_with("loop") {
+        if i.opcode.conditional() || i.opcode == Opcode::Jmp {
             let Some(target) = direct(&i, next) else {
                 return false;
             };
@@ -178,7 +137,7 @@ fn pascal_exit(cs: &Capstone, image: &Image, entry: Address) -> bool {
 // A linear destination alone loses the new CS of an indirect far transfer.
 // Recover it from the same relocated CS-relative pointer used by resolve.
 fn indirect_addr(image: &Image, site: &Insn, seg: u16, at: usize) -> Option<Address> {
-    if matches!(site.mnemonic.as_str(), "lcall" | "ljmp") {
+    if matches!(site.opcode, Opcode::Lcall | Opcode::Ljmp) {
         let [Op::Mem { disp, .. }] = site.ops.as_slice() else {
             return None;
         };
@@ -249,7 +208,7 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
             };
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             if let Some(target) = direct(i, next) {
-                if i.mnemonic == "lcall"
+                if i.opcode == Opcode::Lcall
                     && image.relocs.contains(&(at + i.bytes.len() - 2))
                     && pascal_exit(&cs, image, target)
                 {
@@ -261,7 +220,7 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
                 pending.push(target);
             }
             if i.fallthrough {
-                if matches!(i.mnemonic.as_str(), "call" | "lcall") {
+                if i.opcode.is_call() {
                     plan.roots.insert(linear(next));
                 }
                 pending.push(next);
@@ -330,6 +289,32 @@ mod tests {
     }
 
     #[test]
+    fn typed_prefixes_keep_word_dword_and_repeat_forms_distinct() {
+        use crate::{Reg, Repeat, Size};
+        let img = image(&[
+            0x98, 0x66, 0x98, 0x99, 0x66, 0x99, 0x66, 0x8b, 0xca, 0xf3, 0x2e, 0xa5, 0xf3, 0xa7,
+            0xf2, 0xae, 0x67, 0xa5, 0xc3,
+        ]);
+        let p = direct_only(&img);
+        let code = &p.code;
+        assert_eq!(code[&0].opcode, Opcode::Cbw);
+        assert_eq!(code[&1].opcode, Opcode::Cwde);
+        assert_eq!(code[&3].opcode, Opcode::Cwd);
+        assert_eq!(code[&4].opcode, Opcode::Cdq);
+        assert_eq!(code[&6].prefixes.operand, Size::Dword);
+        assert_eq!(code[&6].ops, [Op::Reg(Reg::ECX), Op::Reg(Reg::EDX)]);
+        assert_eq!(code[&9].prefixes.segment, Reg::CS);
+        assert_eq!(code[&9].prefixes.repeat, Repeat::Rep);
+        assert_eq!(code[&12].prefixes.repeat, Repeat::Repe);
+        assert_eq!(code[&14].prefixes.repeat, Repeat::Repne);
+        assert_eq!(code[&16].prefixes.address, Size::Dword);
+        assert!(crate::lower::lower(&code[&16]).is_none());
+        assert!(crate::lower::lower(&code[&9])
+            .unwrap()
+            .contains("str_movsw(CS, 1)"));
+    }
+
+    #[test]
     fn skips_inline_data_but_continues_after_unlowered_ops() {
         let img = image(&[
             0x66, 0x90, 0xd9, 0x2e, 0x10, 0, 0x0f, 0x85, 2, 0, 0xeb, 1, 0xc3, 0xc3,
@@ -339,7 +324,7 @@ mod tests {
             p.code.keys().copied().collect::<Vec<_>>(),
             [0, 2, 6, 10, 12, 13]
         );
-        assert_eq!(p.code[&2].mnemonic, "fldcw");
+        assert_eq!(p.code[&2].opcode, Opcode::Fldcw);
         assert_eq!(p.code[&6].targets, [12]);
         assert_eq!(p.code[&10].targets, [13]);
     }
@@ -436,7 +421,7 @@ mod tests {
         ]);
         let p = direct_only(&img);
         assert!(p.roots.contains(&15));
-        assert_eq!(p.code[&15].mnemonic, "iret");
+        assert_eq!(p.code[&15].opcode, Opcode::Iret);
         assert!(!p.code.contains_key(&14));
     }
 }

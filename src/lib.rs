@@ -21,9 +21,11 @@ mod operand;
 pub mod reloc;
 pub mod seam;
 pub mod verify;
+mod x86;
 
 pub use image::{Image, Insn, Op};
 pub use model::*;
+pub use x86::{Opcode, Prefixes, Reg, Repeat, Size};
 
 /// Keep instruction discovery in the original address space. The native
 /// process receives only the relocated bytes for guest data accesses.
@@ -104,7 +106,13 @@ fn manifest(image: &Image, plan: &Plan) -> Result<(String, usize), String> {
             traps += 1;
             "trap"
         };
-        write!(text, "{at:x}\t{}\t{kind}\t", i.mnemonic).unwrap();
+        write!(
+            text,
+            "{at:x}\t{}{}\t{kind}\t",
+            i.prefixes.repeat.label(),
+            i.opcode
+        )
+        .unwrap();
         let extra = plan.indirect.get(&at).into_iter().flatten();
         for (index, target) in i.targets.iter().chain(extra).enumerate() {
             if index != 0 {
@@ -152,7 +160,8 @@ mod tests {
             Insn {
                 at: 0,
                 bytes: image.code.clone(),
-                mnemonic: "nop".into(),
+                opcode: Opcode::Nop,
+                prefixes: Prefixes::default(),
                 ops: vec![],
                 targets: vec![],
                 control: false,

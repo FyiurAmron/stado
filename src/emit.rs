@@ -88,9 +88,9 @@ fn emit_block(
     let last = block.last().unwrap();
     // Calls have a discovery fallthrough (the return address), but their
     // immediate successor is always the callee, even for CALL +0.
-    let call = matches!(last.mnemonic.as_str(), "call" | "lcall");
+    let call = last.opcode.is_call();
     let conditional = last.fallthrough && !call && !last.targets.is_empty();
-    let interrupt = matches!(last.mnemonic.as_str(), "int" | "int3" | "into");
+    let interrupt = last.opcode.is_interrupt();
     for i in block {
         let code = match plan.seams.get(&i.at) {
             Some(body) => body.clone(),
@@ -135,11 +135,7 @@ fn emit_block(
     match last.targets.as_slice() {
         [dest] => jump(out, starts, *dest),
         [] if last.fallthrough && !call => jump(out, starts, next),
-        [] if matches!(
-            last.mnemonic.as_str(),
-            "call" | "lcall" | "jmp" | "ljmp" | "ret" | "retf" | "iret"
-        ) =>
-        {
+        [] if call || last.opcode.is_jump() || last.opcode.is_return() => {
             out.push_str("    __attribute__((musttail)) return tpc_dispatch();\n")
         }
         [] => writeln!(
@@ -281,7 +277,7 @@ mod tests {
     #[test]
     fn seam_replaces_unsupported_instruction_after_advancing_ip() {
         let (image, mut plan) = fixture(&[0x90, 0xc3]);
-        plan.code.get_mut(&0).unwrap().mnemonic.clear();
+        plan.code.get_mut(&0).unwrap().opcode = crate::Opcode::Invalid;
         let c = render(&image, &plan);
         assert!(c.contains("tpc_trap(\"unsupported instruction\", 0x0u)"));
         assert!(!c.contains("PopWord"));

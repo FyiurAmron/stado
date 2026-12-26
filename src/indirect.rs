@@ -1,7 +1,7 @@
 //! Static dispatch evidence in DOS TPC. Addresses in tables are offsets in
 //! the caller's CS, even in modules above the first 64K. Keep candidate sets
 //! per consumer; never scan arbitrary words for plausible entry points.
-use crate::{Code, Image, Insn, Op};
+use crate::{Code, Image, Insn, Op, Opcode, Reg};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Set = BTreeSet<usize>;
@@ -15,9 +15,11 @@ fn before(code: &Code, at: usize, n: usize) -> impl Iterator<Item = &Insn> {
     code.range(at.saturating_sub(n)..at).rev().map(|(_, i)| i)
 }
 
-fn load(i: &Insn, reg: &str) -> Option<usize> {
+fn load(i: &Insn, reg: Reg) -> Option<usize> {
     match i.ops.as_slice() {
-        [Op::Reg(r), Op::Imm(v)] if r == reg && i.mnemonic == "mov" => Some(*v as u16 as usize),
+        [Op::Reg(r), Op::Imm(v)] if *r == reg && i.opcode == Opcode::Mov => {
+            Some(*v as u16 as usize)
+        }
         _ => None,
     }
 }
@@ -56,7 +58,9 @@ fn keyed(d: &[u8], cs: usize, start: usize, relative: bool) -> Set {
 fn records(code: &Code, d: &[u8], cs: usize, site: usize, field: usize) -> Set {
     let mut out = Set::new();
     for i in before(code, site, 48) {
-        let Some(off) = load(i, "bx") else { continue };
+        let Some(off) = load(i, Reg::BX) else {
+            continue;
+        };
         let start = cs + off;
         let after = i.at + i.bytes.len();
         if d[after..].starts_with(&[0x2e, 0x8a, 7, 0x0a, 0xc0]) {
@@ -128,17 +132,17 @@ fn indexed(
     d: &[u8],
     cs: usize,
     i: &Insn,
-    reg: &str,
+    reg: Reg,
     disp: usize,
 ) -> Set {
     let at = i.at;
     let end = at + i.bytes.len();
     let prior = &d[at.saturating_sub(80)..at];
     let mut start = cs + disp;
-    if reg.is_empty() {
+    if reg == Reg::Absent {
         return targets(d, cs, start, 2, 1);
     }
-    if reg == "bx" && matches!(disp, 1 | 3) {
+    if reg == Reg::BX && matches!(disp, 1 | 3) {
         return records(code, d, cs, at, disp);
     }
     if disp == 0 && prior.ends_with(&[0x03, 0xd8, 0x2e, 0x8b, 0x57, 2, 0x87, 0xf7]) {
@@ -155,11 +159,11 @@ fn indexed(
                 before(code, end, 3)
                     .next()
                     .filter(|j| j.at + j.bytes.len() == end)
-                    .and_then(|j| load(j, "bx"))
+                    .and_then(|j| load(j, Reg::BX))
             };
             bases.extend(definition(join));
             for &branch in incoming.get(&join).into_iter().flatten() {
-                if code[&branch].mnemonic == "jmp" {
+                if code[&branch].opcode == Opcode::Jmp {
                     bases.extend(definition(branch));
                 }
             }
@@ -194,28 +198,28 @@ fn indexed(
         28 // punctuation after folding the ASCII alphanumeric ranges
     } else if prior.windows(4).any(|w| w == [0x3c, 0x22, 0x77, 0x18]) {
         0x22 / 2 + 1 // even record tags through 22h
-    } else if reg == "si" && prior.ends_with(&[0xb9, 0xff, 0xff, 0x8b, 0xd9]) {
+    } else if reg == Reg::SI && prior.ends_with(&[0xb9, 0xff, 0xff, 0x8b, 0xd9]) {
         // Symbol type numbers start at 4fh. The displacement is biased;
         // the first handler follows the dense array.
         start += 2 * 0x4f;
         15
     } else if start < at && d.get(start + 4..start + 6) == Some(&[0x33, 0xdb]) && at - start <= 64 {
         2 // two passes, BX=0 and BX=2
-    } else if reg == "di" && prior.windows(5).any(|w| w == [0xb9, 16, 0, 0x33, 0xff]) {
-        16
-    } else if prior.ends_with(&[0x32, 0xff, 0xd1, 0xe3]) {
-        16 // low nibble type dispatch
+    } else if (reg == Reg::DI && prior.windows(5).any(|w| w == [0xb9, 16, 0, 0x33, 0xff]))
+        || prior.ends_with(&[0x32, 0xff, 0xd1, 0xe3])
+    {
+        16 // explicit loop count or low nibble type dispatch
     } else if start == end && prior.ends_with(&[0xac, 0x8a, 0xd8, 0x32, 0xff]) {
         // LODSB fetches an already scaled bytecode. Handler zero starts
         // immediately after the final word, including backward entries.
         word(d, start).unwrap_or(0).saturating_sub(disp) / 2
-    } else if start > at && i.mnemonic == "jmp" {
+    } else if start > at && i.opcode == Opcode::Jmp {
         // Compiler directives have parallel flag and code arrays.
         before(code, at, 72)
             .find_map(|j| match j.ops.as_slice() {
                 [Op::Reg(r), Op::Mem {
                     seg, base, disp: v, ..
-                }] if r == "ax" && seg == "cs" && base == "bx" => {
+                }] if *r == Reg::AX && *seg == Reg::CS && *base == Reg::BX => {
                     disp.checked_sub(*v as u16 as usize).map(|n| n / 2)
                 }
                 _ => None,
@@ -246,10 +250,10 @@ fn callbacks(code: &Code, incoming: &Edges, slot: usize, cs: usize) -> Set {
         else {
             continue;
         };
-        if i.mnemonic != "mov"
-            || seg != "ds"
-            || !base.is_empty()
-            || !index.is_empty()
+        if i.opcode != Opcode::Mov
+            || *seg != Reg::DS
+            || *base != Reg::Absent
+            || *index != Reg::Absent
             || *disp as u16 as usize != slot
         {
             continue;
@@ -258,8 +262,8 @@ fn callbacks(code: &Code, incoming: &Edges, slot: usize, cs: usize) -> Set {
             Op::Imm(v) if *v != 0 => {
                 out.insert(cs + *v as u16 as usize);
             }
-            Op::Reg(r) if r == "ax" => {
-                let arg = |at| before(code, at, 3).next().and_then(|j| load(j, "ax"));
+            Op::Reg(r) if *r == Reg::AX => {
+                let arg = |at| before(code, at, 3).next().and_then(|j| load(j, Reg::AX));
                 if let Some(v) = arg(i.at) {
                     out.insert(cs + v);
                 }
@@ -273,10 +277,10 @@ fn callbacks(code: &Code, incoming: &Edges, slot: usize, cs: usize) -> Set {
     out
 }
 
-fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &str) -> Set {
+fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: Reg) -> Set {
     let mut out = Set::new();
-    if i.mnemonic == "jmp" {
-        if d[..i.at].ends_with(&[0xb0, 1, 0x9e]) && r == "bx" {
+    if i.opcode == Opcode::Jmp {
+        if d[..i.at].ends_with(&[0xb0, 1, 0x9e]) && r == Reg::BX {
             // SAHF; JMP BX enters four-byte Jcc/JMP pairs; the last Jcc
             // falls through to MOV AL,0.
             for p in (i.at + 2..d.len()).step_by(4) {
@@ -289,14 +293,14 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
                 }
             }
         } else if let Some(pop) =
-            before(code, i.at, 48).find(|j| j.mnemonic == "pop" && j.ops == i.ops)
+            before(code, i.at, 48).find(|j| j.opcode == Opcode::Pop && j.ops == i.ops)
         {
             // Stack shims remove the return address and jump to it.
             for (_, refs) in incoming.range(pop.at.saturating_sub(28)..=pop.at).rev() {
                 out.extend(
                     refs.iter()
                         .map(|a| &code[a])
-                        .filter(|j| j.mnemonic == "call")
+                        .filter(|j| j.opcode == Opcode::Call)
                         .map(|j| j.at + j.bytes.len()),
                 );
                 if !out.is_empty() {
@@ -304,13 +308,13 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
                 }
             }
         }
-    } else if r == "ax" && d[..i.at].ends_with(&[0x03, 0xda, 0x03, 0xf2, 0xfc]) {
+    } else if r == Reg::AX && d[..i.at].ends_with(&[0x03, 0xda, 0x03, 0xf2, 0xfc]) {
         // System's buffered reader passes the scanner in AX. A scanner
         // can return a different continuation in AX for the next buffer.
         for (_, refs) in incoming.range(i.at.saturating_sub(48)..i.at) {
             for &call in refs {
-                if code[&call].mnemonic == "call" {
-                    if let Some(off) = before(code, call, 16).find_map(|j| load(j, "ax")) {
+                if code[&call].opcode == Opcode::Call {
+                    if let Some(off) = before(code, call, 16).find_map(|j| load(j, Reg::AX)) {
                         out.insert(cs + off);
                     }
                 }
@@ -321,17 +325,17 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
             for (_, j) in code.range(entry..entry + 48) {
                 if code
                     .get(&(j.at + j.bytes.len()))
-                    .is_some_and(|next| next.mnemonic == "ret")
+                    .is_some_and(|next| next.opcode == Opcode::Ret)
                 {
-                    continuations.extend(load(j, "ax").map(|v| cs + v));
+                    continuations.extend(load(j, Reg::AX).map(|v| cs + v));
                 }
-                if j.mnemonic == "retf" {
+                if j.opcode == Opcode::Retf {
                     break;
                 }
             }
         }
         out.extend(continuations);
-    } else if r == "si" {
+    } else if r == Reg::SI {
         // The 5.5 heap walker calls SI. Its caller exchanges the builtin
         // payload in AX with SI, then fetches CS:[SI+2]. Follow only records
         // for that handler, not other payloads such as instruction bytes.
@@ -352,7 +356,7 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
                 }
             }
         }
-    } else if r == "bp" {
+    } else if r == Reg::BP {
         // The linker's record walkers inherit BP from their caller.
         out.extend(
             code.range(cs..i.at)
@@ -362,7 +366,7 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
     } else {
         // Selection ladders load alternate offsets before converging on CALL.
         for j in before(code, i.at, 48) {
-            if j.mnemonic == "call" {
+            if j.opcode == Opcode::Call {
                 break;
             }
             if let Some(v) = load(j, r) {
@@ -455,35 +459,37 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
             continue;
         };
         let mut site = at;
-        let mut out = match (i.mnemonic.as_str(), i.ops.as_slice()) {
-            ("lcall", _)
+        let mut out = match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Lcall, _)
                 if i.bytes == [0x26, 0xff, 0x19] && d[..at].ends_with(&[6, 0x57, 6, 0x57]) =>
             {
                 text_drivers(image, code, &bases, 0)
             }
-            ("lcall", _)
+            (Opcode::Lcall, _)
                 if matches!(i.bytes.as_slice(), [0x26, 0xff, 0x5f, 20 | 24])
                     && d[..at].ends_with(&[6, 0x53]) =>
             {
                 text_drivers(image, code, &bases, i.bytes[3])
             }
             (
-                "call" | "jmp",
+                Opcode::Call | Opcode::Jmp,
                 [Op::Mem {
                     seg, base, disp, ..
                 }],
-            ) if seg == "cs" => indexed(code, &incoming, d, cs, i, base, *disp as u16 as usize),
+            ) if *seg == Reg::CS => {
+                indexed(code, &incoming, d, cs, i, *base, *disp as u16 as usize)
+            }
             (
-                "call" | "jmp",
+                Opcode::Call | Opcode::Jmp,
                 [Op::Mem {
                     seg, base, disp, ..
                 }],
-            ) if seg == "ds" && base.is_empty() => {
+            ) if *seg == Reg::DS && *base == Reg::Absent => {
                 callbacks(code, &incoming, *disp as u16 as usize, cs)
             }
-            ("call" | "jmp", [Op::Reg(r)]) => register(code, d, &incoming, cs, i, r),
+            (Opcode::Call | Opcode::Jmp, [Op::Reg(r)]) => register(code, d, &incoming, cs, i, *r),
             (
-                "lcall" | "ljmp",
+                Opcode::Lcall | Opcode::Ljmp,
                 [Op::Mem {
                     seg,
                     base,
@@ -491,7 +497,7 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
                     disp,
                     ..
                 }],
-            ) if seg == "cs" && base.is_empty() && index.is_empty() => {
+            ) if *seg == Reg::CS && *base == Reg::Absent && *index == Reg::Absent => {
                 let p = cs + *disp as u16 as usize;
                 if !image.relocs.contains(&(p + 2)) {
                     continue;
@@ -501,7 +507,7 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
                     .map(|(off, s)| Set::from([s * 16 + off]))
                     .unwrap_or_default()
             }
-            ("ret", _) if at >= 17 && d[at - 17..at].starts_with(&[0x2e, 0xff, 0xb7]) => {
+            (Opcode::Ret, _) if at >= 17 && d[at - 17..at].starts_with(&[0x2e, 0xff, 0xb7]) => {
                 let Some(v) = word(d, at - 14) else { continue };
                 if cs + v != at + 1 {
                     continue;
@@ -512,19 +518,19 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
                 }
                 targets(d, cs, at + 1, 2, n)
             }
-            ("retf", _)
+            (Opcode::Retf, _)
                 if at >= 37
                     && d[at - 23..at].starts_with(&[0x0e, 0x51])
                     && d[at - 37..at].starts_with(&[0x8b, 0x0e]) =>
             {
                 callbacks(code, &incoming, word(d, at - 35).unwrap(), cs)
             }
-            ("call", [Op::Imm(_)])
+            (Opcode::Call, [Op::Imm(_)])
                 if i.targets
                     .iter()
                     .any(|&t| d[t..].starts_with(&[0x8b, 0xcb, 0x2e, 0x8a, 7, 0x83, 0xc3, 3])) =>
             {
-                let Some(v) = before(code, at, 3).next().and_then(|j| load(j, "bx")) else {
+                let Some(v) = before(code, at, 3).next().and_then(|j| load(j, Reg::BX)) else {
                     continue;
                 };
                 // The lookup result can also be pushed as a synthetic return.

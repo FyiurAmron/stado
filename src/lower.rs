@@ -1,5 +1,5 @@
 //! Emit statements for a relocated instruction. The caller has advanced IP.
-use crate::{operand, Insn, Op};
+use crate::{operand, Insn, Op, Opcode, Reg, Repeat, Size};
 
 fn far_transfer(call: bool, ops: &[Op]) -> Option<String> {
     let target = match ops {
@@ -9,11 +9,8 @@ fn far_transfer(call: bool, ops: &[Op]) -> Option<String> {
             format!("uint16_t dest_ip = {off}, dest_cs = {seg};")
         }
         [mem @ Op::Mem { seg, width: 4, .. }] => {
-            if !matches!(seg.as_str(), "es" | "cs" | "ss" | "ds") {
-                return None;
-            }
             // Read the complete pointer before a push can overwrite it.
-            let seg = seg.to_ascii_uppercase();
+            let seg = crate::operand::segment(*seg)?;
             let off = operand::address(mem)?;
             format!(
                 "uint32_t ptr = sregs[{seg}] * 16u + {off}; \
@@ -30,52 +27,34 @@ fn far_transfer(call: bool, ops: &[Op]) -> Option<String> {
     Some(format!("{target} {save}ip = dest_ip; sregs[CS] = dest_cs;"))
 }
 
-// Capstone string operands include an implicit ES destination and its
-// mnemonic includes the repeat prefix. Use the encoding for both prefixes.
-fn string_op(bytes: &[u8]) -> Option<String> {
-    let (&opcode, prefixes) = bytes.split_last()?;
-    let name = match opcode {
-        0xa4 => "movsb",
-        0xa5 => "movsw",
-        0xa6 => "cmpsb",
-        0xa7 => "cmpsw",
-        0xaa => "stosb",
-        0xab => "stosw",
-        0xac => "lodsb",
-        0xad => "lodsw",
-        0xae => "scasb",
-        0xaf => "scasw",
-        0xd7 => "xlat",
-        _ => return None,
+fn string_op(i: &Insn) -> Option<String> {
+    let seg = match i.prefixes.segment {
+        Reg::Absent => "DS",
+        reg => operand::segment(reg)?,
     };
-    let mut seg = "DS";
-    let mut rep = 0;
-    for prefix in prefixes {
-        match prefix {
-            0x26 => seg = "ES",
-            0x2e => seg = "CS",
-            0x36 => seg = "SS",
-            0x3e => seg = "DS",
-            0xf3 => rep = 1,
-            0xf2 => rep = 2,
-            _ => return None,
-        }
+    let rep = match i.prefixes.repeat {
+        Repeat::None => 0,
+        Repeat::Rep | Repeat::Repe => 1,
+        Repeat::Repne => 2,
+    };
+    if i.opcode == Opcode::Xlatb && rep == 0 {
+        Some(format!(
+            "SetModRMRegB(0, GetMemB({seg}, (uint16_t)(wregs[BX] + GetModRMRegB(0))));"
+        ))
+    } else if i.opcode.is_string() {
+        Some(format!("str_{}({seg}, {rep});", i.opcode))
+    } else {
+        None
     }
-    if name == "xlat" {
-        return (rep == 0).then(|| {
-            format!("SetModRMRegB(0, GetMemB({seg}, (uint16_t)(wregs[BX] + GetModRMRegB(0))));")
-        });
-    }
-    Some(format!("str_{name}({seg}, {rep});"))
 }
 
 fn dword(op: &Op) -> Option<&'static str> {
     let Op::Reg(r) = op else { return None };
-    Some(match r.as_str() {
-        "eax" => "AX",
-        "ebx" => "BX",
-        "ecx" => "CX",
-        "edx" => "DX",
+    Some(match *r {
+        Reg::EAX => "AX",
+        Reg::EBX => "BX",
+        Reg::ECX => "CX",
+        Reg::EDX => "DX",
         _ => return None,
     })
 }
@@ -83,14 +62,22 @@ fn dword(op: &Op) -> Option<&'static str> {
 fn port(op: &Op) -> Option<String> {
     match op {
         Op::Imm(n @ (0x42 | 0x43 | 0x61)) => Some(n.to_string()),
-        Op::Reg(r) if r == "dx" => Some("wregs[DX]".into()),
+        Op::Reg(r) if *r == Reg::DX => Some("wregs[DX]".into()),
         _ => None,
     }
 }
 
 pub fn lower(i: &Insn) -> Option<String> {
-    if i.mnemonic.is_empty() || i.bytes.is_empty() {
+    if i.opcode == Opcode::Invalid
+        || i.bytes.is_empty()
+        || i.prefixes.lock
+        || i.prefixes.address != Size::Word
+        || (i.prefixes.repeat != Repeat::None && !i.opcode.is_string())
+    {
         return None;
+    }
+    if i.prefixes.operand == Size::Dword {
+        return lower_dword(i);
     }
     if let Some(code) = crate::data_transfer::lower(i)
         .or_else(|| crate::alu::lower(i))
@@ -98,35 +85,24 @@ pub fn lower(i: &Insn) -> Option<String> {
     {
         return Some(code);
     }
-    let body = match (i.mnemonic.as_str(), i.ops.as_slice()) {
-        ("in", [Op::Reg(r), p]) if r == "al" => format!("SetModRMRegB(0, port_in({}));", port(p)?),
-        ("out", [p, Op::Reg(r)]) if r == "al" => {
+    let body = match (i.opcode, i.ops.as_slice()) {
+        (Opcode::In, [Op::Reg(r), p]) if *r == Reg::AL => {
+            format!("SetModRMRegB(0, port_in({}));", port(p)?)
+        }
+        (Opcode::Out, [p, Op::Reg(r)]) if *r == Reg::AL => {
             format!("port_out({}, GetModRMRegB(0));", port(p)?)
         }
-        ("shl", [dst, Op::Imm(16)]) => format!("shift16_left({}, 0);", dword(dst)?),
-        ("shld", [dst, src, Op::Imm(16)]) => format!(
-            "shift16_left({}, high_words[{}]);",
-            dword(dst)?,
-            dword(src)?
-        ),
-        ("shrd", [dst, src, Op::Imm(16)]) => {
-            format!("shift16_right({}, wregs[{}]);", dword(dst)?, dword(src)?)
-        }
-        ("imul", [src]) => format!("imul32(reg32({}));", dword(src)?),
-        ("idiv", [src]) if dword(src).is_some() => format!("idiv32(reg32({}));", dword(src)?),
-        ("mov", [dst, src]) => format!("set32({}, reg32({}));", dword(dst)?, dword(src)?),
-        (_, []) if i.bytes == [0x66, 0x99] => "set32(DX, -(reg32(AX) >> 31));".into(),
-        ("lcall" | "ljmp", ops) => far_transfer(i.mnemonic == "lcall", ops)?,
-        ("retf", []) => "ip = PopWord(); sregs[CS] = PopWord();".into(),
-        ("retf", [Op::Imm(count)]) => {
+        (Opcode::Lcall | Opcode::Ljmp, ops) => far_transfer(i.opcode == Opcode::Lcall, ops)?,
+        (Opcode::Retf, []) => "ip = PopWord(); sregs[CS] = PopWord();".into(),
+        (Opcode::Retf, [Op::Imm(count)]) => {
             let count = u16::try_from(*count).ok()?;
             format!("ip = PopWord(); sregs[CS] = PopWord(); wregs[SP] += {count};")
         }
-        ("iret", []) => "ip = PopWord(); sregs[CS] = PopWord(); do_popf();".into(),
-        ("int", [Op::Imm(n @ 0..=255)]) => format!("dos_interrupt({n});"),
-        ("int3", []) => "dos_interrupt(3);".into(),
-        ("into", []) => "if (OF) dos_interrupt(4);".into(),
-        (name @ ("div" | "idiv"), [src]) => {
+        (Opcode::Iret, []) => "ip = PopWord(); sregs[CS] = PopWord(); do_popf();".into(),
+        (Opcode::Int, [Op::Imm(n @ 0..=255)]) => format!("dos_interrupt({n});"),
+        (Opcode::Int3, []) => "dos_interrupt(3);".into(),
+        (Opcode::Into, []) => "if (OF) dos_interrupt(4);".into(),
+        (name @ (Opcode::Div | Opcode::Idiv), [src]) => {
             let suffix = match operand::width(src)? {
                 1 => 'b',
                 2 => 'w',
@@ -137,10 +113,30 @@ pub fn lower(i: &Insn) -> Option<String> {
         }
         // No coprocessor is attached. The x87 presence probe leaves its
         // sentinel word intact; do not generalize this to x87 arithmetic.
-        ("fninit", []) | ("fnstcw", [Op::Mem { width: 2, .. }]) | ("wait", []) => {
-            "/* no x87 */".into()
+        (Opcode::Fninit, [])
+        | (Opcode::Fnstcw, [Op::Mem { width: 2, .. }])
+        | (Opcode::Wait, []) => "/* no x87 */".into(),
+        _ => string_op(i)?,
+    };
+    Some(format!("{{ {body} }}"))
+}
+
+fn lower_dword(i: &Insn) -> Option<String> {
+    let body = match (i.opcode, i.ops.as_slice()) {
+        (Opcode::Shl, [dst, Op::Imm(16)]) => format!("shift16_left({}, 0);", dword(dst)?),
+        (Opcode::Shld, [dst, src, Op::Imm(16)]) => format!(
+            "shift16_left({}, high_words[{}]);",
+            dword(dst)?,
+            dword(src)?
+        ),
+        (Opcode::Shrd, [dst, src, Op::Imm(16)]) => {
+            format!("shift16_right({}, wregs[{}]);", dword(dst)?, dword(src)?)
         }
-        _ => string_op(&i.bytes)?,
+        (Opcode::Imul, [src]) => format!("imul32(reg32({}));", dword(src)?),
+        (Opcode::Idiv, [src]) => format!("idiv32(reg32({}));", dword(src)?),
+        (Opcode::Mov, [dst, src]) => format!("set32({}, reg32({}));", dword(dst)?, dword(src)?),
+        (Opcode::Cdq, []) => "set32(DX, -(reg32(AX) >> 31));".into(),
+        _ => return None,
     };
     Some(format!("{{ {body} }}"))
 }

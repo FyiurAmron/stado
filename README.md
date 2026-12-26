@@ -111,6 +111,7 @@ status 125.
 ```sh
 cargo test --offline --locked
 tests/runtime.sh
+python3 -B tests/branches.py  # requires DOSBox-X
 ```
 
 Platform and backend tests require no DOS executables. Windows tests use Wine.
