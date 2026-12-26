@@ -1,6 +1,5 @@
-//! Static dispatch evidence in DOS TPC. Addresses in tables are offsets in
-//! the caller's CS, even in modules above the first 64K. Keep candidate sets
-//! per consumer; never scan arbitrary words for plausible entry points.
+//! Static dispatch evidence in DOS programs. Keep candidate sets per
+//! consumer; never scan arbitrary words for plausible entry points.
 use crate::{Code, Image, Insn, Op, Opcode, Reg};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -232,6 +231,88 @@ fn indexed(
         return Set::new();
     }
     targets(d, cs, start, 2, count)
+}
+
+// Pascal procedure variables: MOV [slot],offset; MOV [slot+2],CS.
+// Keep the installer's CS and the stored IP until discovery follows the callback:
+// a near branch in it can wrap differently under another segment alias.
+pub(crate) fn far_callbacks(
+    image: &Image,
+    code: &Code,
+    visited: &BTreeSet<(u16, u16)>,
+) -> BTreeMap<usize, BTreeSet<(u16, u16)>> {
+    let mut consumers = BTreeMap::<u16, Vec<usize>>::new();
+    for i in code.values() {
+        if let (
+            Opcode::Lcall | Opcode::Ljmp,
+            [Op::Mem {
+                seg: Reg::DS,
+                base: Reg::Absent,
+                index: Reg::Absent,
+                disp,
+                width: 4,
+            }],
+        ) = (i.opcode, i.ops.as_slice())
+        {
+            if image
+                .relocs
+                .range(i.at..i.at + i.bytes.len())
+                .next()
+                .is_none()
+            {
+                consumers.entry(*disp as u16).or_default().push(i.at);
+            }
+        }
+    }
+    let mut result = BTreeMap::<_, BTreeSet<_>>::new();
+    if consumers.is_empty() {
+        return result;
+    }
+    for &(cs, ip) in visited {
+        let at = crate::reloc::linear(cs, ip);
+        let first = &code[&at];
+        let Some((slot, Op::Imm(offset))) = direct_store(first) else {
+            continue;
+        };
+        let Some(sites) = consumers.get(&slot) else {
+            continue;
+        };
+        let next = at + first.bytes.len();
+        let Some(second) = code.get(&next) else {
+            continue;
+        };
+        let Some((high, Op::Reg(Reg::CS))) = direct_store(second) else {
+            continue;
+        };
+        let end = next + second.bytes.len();
+        if slot.checked_add(2) != Some(high)
+            || usize::from(ip) + (end - at) > 65536
+            || image.relocs.range(at..end).next().is_some()
+            || crate::reloc::linear(cs, *offset as u16) >= image.code.len()
+        {
+            continue;
+        }
+        for &site in sites {
+            result.entry(site).or_default().insert((cs, *offset as u16));
+        }
+    }
+    result
+}
+
+fn direct_store(i: &Insn) -> Option<(u16, &Op)> {
+    match (i.opcode, i.ops.as_slice()) {
+        (
+            Opcode::Mov,
+            [Op::Mem {
+                seg: Reg::DS,
+                base: Reg::Absent,
+                index: Reg::Absent,
+                disp,
+                width: 2,
+            }, src],
+        ) => Some((*disp as u16, src)),
+        _ => None,
+    }
 }
 
 // AX may carry an immediate callback through a direct call or short jump
@@ -601,6 +682,51 @@ mod tests {
             ip: 0,
             relocs: Set::new(),
         }
+    }
+
+    #[test]
+    fn far_callback_uses_installers_cs_for_wrapping_branch() {
+        let mut img = image(&[
+            0x9a, 8, 0, 1, 0, // call 1:8 to install 1:0
+            0xff, 0x1e, 0xb0, 0, 0xc3, // call far [b0]; ret
+        ]);
+        img.relocs.insert(3);
+        img.code.resize(65552, 0xcb);
+        img.code[16..18].copy_from_slice(&[0xeb, 0xfb]);
+        img.code[24..34].copy_from_slice(&[
+            0xc7, 6, 0xb0, 0, 0, 0, // mov [b0],0
+            0x8c, 0x0e, 0xb2, 0, // mov [b2],cs
+        ]);
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&5], Set::from([16]));
+        assert_eq!(plan.code[&16].targets, [65549]);
+        assert!(plan.roots.contains(&9));
+        crate::verify::verify(&img, &plan).unwrap();
+    }
+
+    #[test]
+    fn far_callbacks_keep_pairs_and_consumers_separate() {
+        let mut img = image(&[
+            0xc7, 6, 0x40, 0, 48, 0, 0x8c, 0x0e, 0x42, 0, // [40] = CS:48
+            0xc7, 6, 0x40, 0, 49, 0, 0x8c, 0x0e, 0x42, 0, // [40] = CS:49
+            0xc7, 6, 0x50, 0, 50, 0, 0x8c, 0x0e, 0x52, 0, // [50] = CS:50
+            0xff, 0x1e, 0x40, 0, 0xff, 0x2e, 0x50, 0, // call far [40]; jmp far [50]
+            0xc7, 6, 0x40, 0, 51, 0, 0x8c, 0x0e, 0x42, 0, // unreachable
+            0xcb, 0xcb, 0xcb, 0xcb,
+        ]);
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&30], Set::from([48, 49]));
+        assert_eq!(plan.indirect[&34], Set::from([50]));
+        assert!(!plan.code.contains_key(&51));
+
+        img.code[8] = 0x44; // mismatched high word
+        img.code[17] = 0x1e; // DS instead of CS
+        img.relocs.insert(24); // relocated offset is not an IP
+        let plan = crate::discover::discover(&img).unwrap();
+        assert!(plan.indirect.is_empty());
+        assert!(crate::verify::verify(&img, &plan)
+            .unwrap_err()
+            .contains("unresolved indirect (2)"));
     }
 
     #[test]

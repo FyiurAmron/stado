@@ -241,7 +241,20 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
         for (site, targets) in resolve(image, &plan.code) {
             plan.indirect.entry(site).or_default().extend(targets);
         }
+        let callbacks = crate::indirect::far_callbacks(image, &plan.code, &visited);
+        for (&site, targets) in &callbacks {
+            for &addr in targets {
+                plan.indirect.entry(site).or_default().insert(linear(addr));
+                plan.roots.insert(linear(addr));
+                if !visited.contains(&addr) {
+                    pending.push(addr);
+                }
+            }
+        }
         for (&site, targets) in &plan.indirect {
+            if callbacks.contains_key(&site) {
+                continue;
+            }
             for &at in targets {
                 plan.roots.insert(at);
                 let mut local = false;
