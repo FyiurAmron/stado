@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "host.h"
+#include "resolve.h"
 
 void host_init(void)
 {
@@ -49,10 +50,26 @@ const char *host_library(void)
     return dir;
 }
 
+/* The CRT stat link count is always one. Check before O_TRUNC, just
+   as the Linux resolver does for files in the staged directory. */
+static bool single_link(const char *path)
+{
+    HANDLE file = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    bool ok = GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1;
+    CloseHandle(file);
+    return ok;
+}
+
 int host_stat(const char *path, struct stat *st)
 {
     DWORD flags = GetFileAttributesA(path);
     if (flags == INVALID_FILE_ATTRIBUTES || (flags & FILE_ATTRIBUTE_REPARSE_POINT))
+        return -1;
+    if (!(flags & FILE_ATTRIBUTE_DIRECTORY) && !single_link(path))
         return -1;
     return stat(path, st);
 }
@@ -117,7 +134,8 @@ int host_resolve(char *out, size_t cap, const char *base, const char *path, bool
         }
         if (attr == INVALID_FILE_ATTRIBUTES)
             return GetLastError() == ERROR_PATH_NOT_FOUND ? 3 : 5;
-        if (attr & FILE_ATTRIBUTE_REPARSE_POINT)
+        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (!(attr & FILE_ATTRIBUTE_DIRECTORY) && !single_link(out)))
             return 5;
         if (*s) {
             if (!(attr & FILE_ATTRIBUTE_DIRECTORY))

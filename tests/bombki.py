@@ -15,6 +15,7 @@ def check(runner, wine=False):
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
         env = os.environ.copy()
+        env["STADO_SDL_WINDOW"] = "0"
         run = subprocess.run(command(runner, env, wine), cwd=work, env=env,
                              input=commands, capture_output=True,
                              timeout=15, check=True)

@@ -4,23 +4,38 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
 target=linux
-if [[ ${1:-} == --target && $# -ge 2 ]]; then
-    target=$2
-    shift 2
-fi
-if [[ $# != 2 || -z $2 || ! $target =~ ^(linux|windows)$ ]]; then
-    echo "usage: $0 [--target linux|windows] PROGRAM.EXE OUTPUT" >&2
+backend=raw
+usage() {
+    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     exit 2
-fi
+}
+while [[ ${1:-} == --* ]]; do
+    if [[ $1 == --capabilities && $# == 1 ]]; then
+        # Report compiled features; device availability is host-dependent.
+        case "$target:$backend" in
+            linux:raw) video=ansi; sound=console-or-bell ;;
+            windows:raw) video=win32-console; sound=bell ;;
+            linux:sdl3|windows:sdl3) video=window; sound=square-wave ;;
+            *) usage ;;
+        esac
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":false}\n' \
+            "$target" "$backend" "$video" "$sound"
+        exit 0
+    fi
+    [[ $# -ge 2 ]] || usage
+    case $1 in
+        --target) target=$2 ;;
+        --backend) backend=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[[ $# == 2 && -n $2 ]] || usage
+source "$here/runtime/toolchain.sh"
 if [[ ! -f $1 || ! -r $1 ]]; then
     echo "Missing DOS executable: $1" >&2
     exit 1
 fi
-opt="${STADO_OPT--O3}"
-case "$opt" in
-    -O[0123gsz]) ;;
-    *) echo "STADO_OPT must be -O0, -O1, -O2, -O3, -Og, -Os or -Oz" >&2; exit 2 ;;
-esac
 
 exe="$(realpath -- "$1")"
 out="$(realpath -m -- "$2")"
@@ -39,18 +54,6 @@ export TMPDIR="$work"
 cd "$here"
 
 # A silently ignored musttail would leak host stack frames on guest loops.
-runner=runner
-if [[ $target == windows ]]; then
-    cc=${WINCC:-x86_64-w64-mingw32-gcc}
-    runner=runner.exe
-else
-    cc="${CC:-clang}"
-    if [[ -z ${CC:-} ]] && ! command -v clang >/dev/null; then
-        cc=gcc
-    fi
-fi
-flags=(-std=gnu11 -Werror=attributes "$opt" -iquote "$here/runtime"
-       -iquote "$here/runtime/platform/$target" "-DSTADO_${target^^}")
 "$cc" "${flags[@]}" -x c -c -o /dev/null - <<'C'
 #if !defined(__x86_64__) || !__has_attribute(musttail) || \
     (defined(STADO_WINDOWS) && !defined(_WIN64)) || (defined(STADO_LINUX) && !defined(__linux__))
@@ -71,10 +74,24 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
     if [[ $limit == unlimited || $limit -gt 1048576 ]]; then
         ulimit -Sv 1048576
     fi
-    "$cc" "${flags[@]}" -c "$here"/runtime/*.c "$here/runtime/platform/$target/"*.c \
-        "$here/runtime/backend/raw/$target.c" gen/*.c
-    "$cc" -o "$runner" ./*.o
+    build_runtime
+    "$cc" "${flags[@]}" -c gen/*.c
+    "$cc" -o "$runner" blocks*.o image.o -Wl,--whole-archive \
+        libstado-common.a "libstado-$backend.a" -Wl,--no-whole-archive "${libs[@]}"
 )
+if [[ $target == windows && $backend == sdl3 ]]; then
+    dll=$("$cc" -print-file-name=SDL3.dll)
+    dest="$(dirname "$out")/SDL3.dll"
+    if [[ ! -f $dll || $out == "$dest" || -L $dest ]]; then
+        echo "Cannot deploy SDL3.dll next to $out" >&2
+        exit 1
+    fi
+    if [[ -e $dest ]]; then
+        cmp "$dll" "$dest" || { echo "Refusing to overwrite $dest" >&2; exit 1; }
+    else
+        cp --update=none "$dll" "$dest"
+    fi
+fi
 if [[ -e $out.gen ]]; then
     mv -T "$out.gen" "$work/previous"
 fi

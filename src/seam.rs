@@ -115,7 +115,7 @@ impl<'a> Graph<'a> {
             }
         }
         // Induction over retry count: only the native create/open services
-        // (runtime/files.c) are assumed here to return with BX unchanged.
+        // (runtime/common/files.c) are assumed here to return with BX unchanged.
         // The helper restores BX, so a retry adds no new AH values.
         slice.unknown |= slice.values.is_empty()
             || (retry && !slice.values.iter().all(|v| matches!(v, 0x3c | 0x3d)));

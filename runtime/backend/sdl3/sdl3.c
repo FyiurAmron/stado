@@ -1,0 +1,278 @@
+/* SDL owns presentation and input only. The BIOS page and PIT live in common. */
+#include "backend.h"
+#include "host.h"
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static SDL_Window *window;
+static SDL_Renderer *renderer;
+static SDL_AudioStream *audio;
+static SDL_AtomicInt frequency;
+static uint16_t cells[ROWS * COLS];
+static unsigned cursor;
+static bool interactive, dirty;
+static Uint64 last_frame;
+
+static _Noreturn void fail(const char *what)
+{
+    fprintf(stderr, "stado: SDL %s: %s\n", what, SDL_GetError());
+    exit(125);
+}
+
+static void shutdown_sdl(void)
+{
+    if (audio)
+        SDL_DestroyAudioStream(audio);
+    if (renderer)
+        SDL_DestroyRenderer(renderer);
+    if (window)
+        SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+int backend_init(void)
+{
+    /* Keep pipes usable for batch runs. Create no window for a compiler
+       which only uses DOS file handles, even at an interactive prompt. */
+    const char *force = getenv("STADO_SDL_WINDOW");
+    interactive = force ? atoi(force) != 0 : isatty(1);
+    for (unsigned i = 0; i < ROWS * COLS; ++i)
+        cells[i] = 0x720;
+    dirty = true;
+    return interactive;
+}
+
+static void open_window(void)
+{
+    if (window)
+        return;
+    if (!SDL_Init(SDL_INIT_VIDEO))
+        fail("video initialization");
+    atexit(shutdown_sdl);
+    if (!SDL_CreateWindowAndRenderer("stado", COLS * 16, ROWS * 24,
+                                     SDL_WINDOW_RESIZABLE, &window, &renderer) ||
+        !SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
+                                          SDL_LOGICAL_PRESENTATION_LETTERBOX) ||
+        !SDL_StartTextInput(window))
+        fail("text window");
+}
+
+static void color(unsigned index)
+{
+    static const Uint32 palette[] = {
+        0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa,
+        0x555555, 0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
+    };
+    Uint32 rgb = palette[index];
+    SDL_SetRenderDrawColor(renderer, rgb >> 16, rgb >> 8, rgb, 255);
+}
+
+static void rect(int x, int y, int w, int h)
+{
+    SDL_FRect r = {x, y, w, h};
+    SDL_RenderFillRect(renderer, &r);
+}
+
+static uint8_t cp852(Uint32 ch)
+{
+    static const uint16_t high[] = {
+        0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x016f, 0x0107, 0x00e7,
+        0x0142, 0x00eb, 0x0150, 0x0151, 0x00ee, 0x0179, 0x00c4, 0x0106,
+        0x00c9, 0x0139, 0x013a, 0x00f4, 0x00f6, 0x013d, 0x013e, 0x015a,
+        0x015b, 0x00d6, 0x00dc, 0x0164, 0x0165, 0x0141, 0x00d7, 0x010d,
+        0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x0104, 0x0105, 0x017d, 0x017e,
+        0x0118, 0x0119, 0x00ac, 0x017a, 0x010c, 0x015f, 0x00ab, 0x00bb,
+        0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00c1, 0x00c2, 0x011a,
+        0x015e, 0x2563, 0x2551, 0x2557, 0x255d, 0x017b, 0x017c, 0x2510,
+        0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x0102, 0x0103,
+        0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x00a4,
+        0x0111, 0x0110, 0x010e, 0x00cb, 0x010f, 0x0147, 0x00cd, 0x00ce,
+        0x011b, 0x2518, 0x250c, 0x2588, 0x2584, 0x0162, 0x016e, 0x2580,
+        0x00d3, 0x00df, 0x00d4, 0x0143, 0x0144, 0x0148, 0x0160, 0x0161,
+        0x0154, 0x00da, 0x0155, 0x0170, 0x00fd, 0x00dd, 0x0163, 0x00b4,
+        0x00ad, 0x02dd, 0x02db, 0x02c7, 0x02d8, 0x00a7, 0x00f7, 0x00b8,
+        0x00b0, 0x00a8, 0x02d9, 0x0171, 0x0158, 0x0159, 0x25a0, 0x00a0,
+    };
+    if (ch < 128)
+        return ch;
+    for (unsigned i = 0; i < SDL_arraysize(high); ++i)
+        if (high[i] == ch)
+            return 128 + i;
+    return '?';
+}
+
+/* SDL's built-in font is ASCII. Compose the Polish CP852 letters used
+   by BOMBKI and draw block elements on the full cell grid. */
+static void glyph(int x, int y, uint8_t c)
+{
+    static const struct { uint8_t code; char base, accent; } letters[] = {
+        {0xa4,'A',','}, {0xa5,'a',','}, {0xa8,'E',','}, {0xa9,'e',','},
+        {0x8f,'C','\''}, {0x86,'c','\''}, {0xe3,'N','\''}, {0xe4,'n','\''},
+        {0xe0,'O','\''}, {0xa2,'o','\''}, {0x97,'S','\''}, {0x98,'s','\''},
+        {0x8d,'Z','\''}, {0xab,'z','\''}, {0xbd,'Z','.'}, {0xbe,'z','.'},
+        {0x9d,'L','/'}, {0x88,'l','/'},
+    };
+    if (c <= 32 || c == 255)
+        return;
+    if (c == 0xdb || c == 0xdc || c == 0xdf) {
+        rect(x, y + (c == 0xdc ? 6 : 0), 8, c == 0xdb ? 12 : 6);
+        return;
+    }
+    if (c >= 0xb0 && c <= 0xb2) {
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 8; ++i)
+                if (((i + 2 * j) & 3) <= c - 0xb0)
+                    rect(x + i, y + j, 1, 1);
+        return;
+    }
+    char text[2] = {c < 127 ? c : '?', 0};
+    if (c >= 128) {
+        for (unsigned i = 0; i < SDL_arraysize(letters); ++i) {
+            if (letters[i].code != c)
+                continue;
+            text[0] = letters[i].base;
+            switch (letters[i].accent) {
+            case ',': SDL_RenderLine(renderer, x + 5, y + 9, x + 4, y + 11); break;
+            case '/': SDL_RenderLine(renderer, x, y + 7, x + 6, y + 4); break;
+            case '.': rect(x + 3, y, 2, 1); break;
+            default: SDL_RenderLine(renderer, x + 5, y, x + 3, y + 1); break;
+            }
+            break;
+        }
+    }
+    SDL_RenderDebugText(renderer, x, y + 2, text);
+}
+
+static void present(bool force)
+{
+    if (!dirty || (!force && SDL_GetTicks() - last_frame < 16))
+        return;
+    color(0);
+    SDL_RenderClear(renderer);
+    for (unsigned i = 0; i < ROWS * COLS; ++i) {
+        int x = i % COLS * 8, y = i / COLS * 12;
+        if (cells[i] & 0x7000) {
+            color((cells[i] >> 12) & 7);
+            rect(x, y, 8, 12);
+        }
+        color((cells[i] >> 8) & 15);
+        glyph(x, y, cells[i]);
+        if (i == cursor)
+            rect(x, y + 10, 8, 2);
+    }
+    SDL_RenderPresent(renderer);
+    last_frame = SDL_GetTicks();
+    dirty = false;
+}
+
+void backend_cursor(unsigned cell)
+{
+    open_window();
+    cursor = cell;
+    dirty = true;
+    present(false);
+}
+
+void backend_cell(unsigned cell, uint16_t value)
+{
+    open_window();
+    if (cell < SDL_arraysize(cells)) {
+        cells[cell] = value;
+        dirty = true;
+    }
+    present(false);
+}
+
+int backend_key(int peek)
+{
+    if (!interactive)
+        return host_bios_key(peek);
+    open_window();
+    present(true);
+    static char *text;
+    static const char *next;
+    for (;;) {
+        if (next && *next) {
+            uint8_t key = cp852(SDL_StepUTF8(&next, NULL));
+            if (!*next) {
+                SDL_free(text);
+                next = NULL;
+            }
+            return key;
+        }
+        SDL_Event event;
+        if (peek ? !SDL_PollEvent(&event) : !SDL_WaitEvent(&event)) {
+            if (peek)
+                return EOF;
+            fail("keyboard");
+        }
+        switch (event.type) {
+        case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            exit(0);
+        case SDL_EVENT_WINDOW_EXPOSED:
+            dirty = true;
+            present(true);
+            break;
+        case SDL_EVENT_TEXT_INPUT:
+            if (*event.text.text) {
+                next = text = SDL_strdup(event.text.text);
+                if (!next)
+                    fail("text input");
+            }
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            if ((event.key.mod & SDL_KMOD_CTRL) && event.key.key == SDLK_C)
+                exit(130);
+            switch (event.key.key) {
+            case SDLK_RETURN: case SDLK_KP_ENTER: return '\r';
+            case SDLK_TAB: return '\t';
+            case SDLK_ESCAPE: return 27;
+            case SDLK_BACKSPACE: return 8;
+            case SDLK_UP: return 0x4800;
+            case SDLK_DOWN: return 0x5000;
+            case SDLK_LEFT: return 0x4b00;
+            case SDLK_RIGHT: return 0x4d00;
+            }
+        }
+    }
+}
+
+static void SDLCALL square_wave(void *data, SDL_AudioStream *stream, int bytes, int total)
+{
+    (void)data;
+    (void)total;
+    static unsigned phase;
+    int hz = SDL_GetAtomicInt(&frequency);
+    while (bytes > 0) {
+        int16_t samples[512];
+        int count = SDL_min(bytes / 2, 512);
+        if (!count)
+            break;
+        for (int i = 0; i < count; ++i) {
+            phase = (phase + hz) % 48000;
+            samples[i] = !hz ? 0 : phase < 24000 ? 2400 : -2400;
+        }
+        SDL_PutAudioStreamData(stream, samples, count * 2);
+        bytes -= count * 2;
+    }
+}
+
+void backend_tone(uint16_t divisor)
+{
+    if (!divisor) {
+        SDL_SetAtomicInt(&frequency, 0);
+        return;
+    }
+    open_window();
+    if (!audio) {
+        SDL_AudioSpec spec = { .format = SDL_AUDIO_S16, .channels = 1, .freq = 48000 };
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+            fail("audio initialization");
+        audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
+                                          square_wave, NULL);
+        if (!audio || !SDL_ResumeAudioStreamDevice(audio))
+            fail("speaker");
+    }
+    SDL_SetAtomicInt(&frequency, 1193182 / divisor);
+}

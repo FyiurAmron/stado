@@ -12,5 +12,5 @@ if [[ ${SANITIZE:-0} == 1 ]]; then
 fi
 "${CC:-cc}" "${flags[@]}" -iquote runtime -iquote runtime/platform/linux tests/runtime.c \
     runtime/platform/linux/keyboard.c runtime/backend/raw/linux.c \
-    runtime/{system,dos,video}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
+    runtime/common/{system,dos,video}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
 TZ=UTC0 "$tmp/test"

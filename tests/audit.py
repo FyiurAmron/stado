@@ -111,10 +111,10 @@ def transfer_changes(output, blocks):
 
 
 def rebuild(directory, runtime, opt, expected=None):
-    """Reproduce build.sh's sorted link or a direct runtime/*.c gen/*.c link."""
+    """Reproduce the Linux raw link independently, including archive order."""
     require(re.fullmatch(r"-O[0123gsz]", opt), "invalid STADO_OPT")
     platform = runtime / "platform/linux"
-    sources = sorted(runtime.glob("*.c")) + sorted(platform.glob("*.c"))
+    sources = sorted((runtime / "common").glob("*.c")) + sorted(platform.glob("*.c"))
     if platform.exists():
         sources.append(runtime / "backend/raw/linux.c")
     sources += sorted(directory.glob("*.c"))
@@ -126,12 +126,16 @@ def rebuild(directory, runtime, opt, expected=None):
              "-iquote", platform, "-c", *sources], cwd=tmp, env=env, check=True, timeout=480,
         )
         objects = [Path(tmp) / (p.stem + ".o") for p in sources]
-        for order, inputs in (("sorted objects", sorted(objects)), ("runtime first", objects)):
-            subprocess.run([CC, "-o", "runner", *inputs], cwd=tmp, env=env,
-                           check=True, timeout=30)
-            binary = (Path(tmp) / "runner").read_bytes()
-            if expected is None or binary == expected:
-                return binary, order
+        if platform.exists():
+            backend = Path(tmp) / "linux.o"
+            generated = [Path(tmp) / (p.stem + ".o") for p in sorted(directory.glob("*.c"))]
+            common = sorted(set(objects) - set(generated) - {backend})
+            objects = [*generated, *common, backend]
+        subprocess.run([CC, "-o", "runner", *objects], cwd=tmp, env=env,
+                       check=True, timeout=30)
+        binary = (Path(tmp) / "runner").read_bytes()
+        if expected is None or binary == expected:
+            return binary, "generated first"
         return None, None
 
 
@@ -468,7 +472,7 @@ def dispatch_controls(directory, starts, entry):
     """
     source = """
 #define main loader_main
-#include "loader.c"
+#include "common/loader.c"
 #undef main
 #include "blocks_dispatch.c"
 void dos_init(int argc, char **argv) {}
@@ -572,7 +576,8 @@ def audit(exe, output, directory):
     for folder in (TOOL / "runtime", directory):
         for path in folder.rglob("*.[ch]"):
             source_check(path, path.read_text())
-    build = re.sub(r"(?m)^\s*#.*", "", (TOOL / "build.sh").read_text())
+    scripts = (TOOL / "build.sh", TOOL / "runtime/toolchain.sh")
+    build = re.sub(r"(?m)^\s*#.*", "", "\n".join(p.read_text() for p in scripts))
     require(not re.search(r"emu2|dosbox|dosemu|tpc-aot|capstone|trace|\.jit", build, re.I),
             "unexpected emulator, decoder or trace reference in build.sh")
     for path in (TOOL / "src").rglob("*.rs"):

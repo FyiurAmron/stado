@@ -11,10 +11,9 @@ def command(runner, env, wine):
         return [runner]
     root = Path(__file__).resolve().parents[1]
     prefix = root / "build/tmp/wine-platform"
-    env.update(os.environ, WINEDEBUG="-all", WINEPREFIX=str(prefix),
-               TZ="UTC", LC_ALL="C", TMPDIR=str(root / "build/tmp"))
-    # The checks stage TURBO.TPL in the guest working directory.
-    env.pop("TPC_DIR", None)
+    env.update({k: v for k, v in os.environ.items() if k not in env})
+    env.update(WINEDEBUG="-all", WINEPREFIX=str(prefix), TZ="UTC", LC_ALL="C",
+               TMPDIR=str(root / "build/tmp"))
     if not shutil.which("wine"):
         raise ValueError("--wine requires Wine")
     if not (prefix / "system.reg").exists():
