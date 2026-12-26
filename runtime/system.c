@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "host.h"
 
 #include <time.h>
 
@@ -138,7 +139,7 @@ static int memory_service(uint8_t ah)
 static int sample_clock(struct timespec *now, struct tm *local)
 {
     static int last_year, last_day = -1;
-    if (clock_gettime(CLOCK_REALTIME, now) || !localtime_r(&now->tv_sec, local))
+    if (host_clock(now) || !host_local(now->tv_sec, local))
         return 0;
 
     if (last_day >= 0 && (local->tm_year > last_year ||

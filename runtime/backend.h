@@ -1,0 +1,15 @@
+#ifndef STADO_BACKEND_H
+#define STADO_BACKEND_H
+
+#include <stdint.h>
+
+enum { COLS = 80, ROWS = 25, PAGE = 0xb8000 };
+
+/* A backend returns zero for redirected text (CP852 transcript). */
+int backend_init(void);
+void backend_cursor(unsigned cell);
+void backend_cell(unsigned cell, uint16_t value);
+void backend_tone(uint16_t divisor);
+int backend_key(int peek);
+
+#endif

@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <sys/stat.h>
-#include <sys/uio.h>
+#include "host.h"
 #include <time.h>
 #include <unistd.h>
 
@@ -48,7 +48,10 @@ static int host_error(void)
     case EROFS: return 19;
     case ESPIPE: return 25;
     case EEXIST: return 80;
-    case ENOSPC: case EDQUOT: case EFBIG: return 112;
+#ifdef EDQUOT
+    case EDQUOT:
+#endif
+    case ENOSPC: case EFBIG: return 112;
     default: return 5; /* Includes wrong access mode on a valid handle. */
     }
 }
@@ -79,7 +82,7 @@ static int open_file(uint8_t ah)
     if (error)
         return error;
 
-    int flags = modes[mode] | O_NOFOLLOW | O_NONBLOCK;
+    int flags = modes[mode] | HOST_OPEN_FLAGS;
     if (create)
         flags |= O_CREAT | (ah == 0x5b ? O_EXCL : O_TRUNC);
     int fd = open(path, flags, create && (wregs[CX] & 1) ? 0444 : 0666);
@@ -91,7 +94,7 @@ static int open_file(uint8_t ah)
         return 5;
     }
     /* dos_path resolves C: relative to cwd and D: under absolute TPC_DIR. */
-    unsigned drive = path[0] == '/' ? 3 : 2;
+    unsigned drive = path[0] == '.' ? 2 : 3;
     handles[slot] = (struct handle){fd, drive, true};
     wregs[AX] = slot;
     return 0;
@@ -144,10 +147,9 @@ static int transfer(struct handle *h, bool writing)
     size_t first = sizeof mem - start;
     if (first > count)
         first = count;
-    struct iovec vec[] = {{mem + start, first}, {mem, count - first}};
     ssize_t n;
     do {
-        n = writing ? writev(h->fd, vec, 2) : readv(h->fd, vec, 2);
+        n = host_transfer(h->fd, writing, mem + start, first, mem, count - first);
     } while (n < 0 && errno == EINTR);
     if (n < 0)
         return host_error();
@@ -174,7 +176,7 @@ static int file_time(int fd, uint8_t action)
     if (action == 0) {
         struct stat st;
         struct tm t;
-        if (fstat(fd, &st) < 0 || !localtime_r(&st.st_mtime, &t))
+        if (fstat(fd, &st) < 0 || !host_local(st.st_mtime, &t))
             return host_error();
         /* Match the find-first DTA for dates outside DOS's range. */
         if (t.tm_year < 80 || t.tm_year > 207) {
@@ -188,9 +190,6 @@ static int file_time(int fd, uint8_t action)
     }
     if (action != 1)
         return 1;
-    int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY)
-        return 5;
     unsigned date = wregs[DX], clock = wregs[CX];
     struct tm t = {
         .tm_year = (date >> 9) + 80,
@@ -202,12 +201,12 @@ static int file_time(int fd, uint8_t action)
         .tm_isdst = -1,
     };
     struct tm original = t;
-    struct timespec times[] = {{0, UTIME_OMIT}, {mktime(&t), 0}};
-    if (times[1].tv_sec == -1 || t.tm_mon != original.tm_mon ||
+    time_t stamp = mktime(&t);
+    if (stamp == -1 || t.tm_mon != original.tm_mon ||
         t.tm_mday != original.tm_mday || t.tm_hour != original.tm_hour ||
         t.tm_min != original.tm_min || t.tm_sec != original.tm_sec)
         return 13;
-    return futimens(fd, times) < 0 ? host_error() : 0;
+    return host_set_time(fd, stamp) < 0 ? host_error() : 0;
 }
 
 static int file_service(uint8_t ah)
@@ -230,7 +229,7 @@ static int file_service(uint8_t ah)
         if (!h->info || (h->info & 0x80))
             return 6;
         return file_time(h->fd, wregs[AX]);
-    case 0x68: return fsync(h->fd) < 0 ? host_error() : 0;
+    case 0x68: return host_sync(h->fd) < 0 ? host_error() : 0;
     default: return 1;
     }
 }

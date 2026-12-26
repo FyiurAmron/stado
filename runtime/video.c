@@ -1,31 +1,22 @@
 #include "cpu.h"
-#include <iconv.h>
-#include <linux/kd.h>
+#include "backend.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
 
-enum { COLS = 80, ROWS = 25, PAGE = 0xb8000 };
-static int terminal, attr = -1, next_cell = -1;
+static int terminal, next_cell = -1;
 static uint8_t crtc, speaker, retrace;
 static uint16_t divisor;
-static iconv_t cp852 = (iconv_t)-1;
 
-static void reset_color(void)
+static void silence(void)
 {
     if (terminal && (speaker & 3) == 3)
-        ioctl(STDOUT_FILENO, KIOCSOUND, 0);
-    if (terminal && attr >= 0)
-        fputs("\033[0m\n", stdout);
-    if (cp852 != (iconv_t)-1)
-        iconv_close(cp852);
+        backend_tone(0);
 }
 
 void video_init(void)
 {
-    terminal = isatty(STDOUT_FILENO);
-    atexit(reset_color);
+    terminal = backend_init();
+    atexit(silence);
     SetMemAbsB(0x449, 3);
     SetMemAbsW(0x44a, COLS);
     SetMemAbsW(0x450, 0);
@@ -39,7 +30,7 @@ void video_init(void)
 static void cursor(unsigned cell)
 {
     if (terminal)
-        printf("\033[%u;%uH", cell / COLS + 1, cell % COLS + 1);
+        backend_cursor(cell);
     fflush(stdout);
 }
 
@@ -47,32 +38,14 @@ static void cursor(unsigned cell)
    Redirected output is a transcript of writes, without terminal escapes. */
 void video_write(unsigned cell, uint16_t value)
 {
-    static const int color[] = {0, 4, 2, 6, 1, 5, 3, 7};
-    int a = value >> 8;
     if (terminal) {
-        if (attr != a) {
-            printf("\033[0;%d;%dm", (a & 8 ? 90 : 30) + color[a & 7],
-                   40 + color[(a >> 4) & 7]);
-            attr = a;
-        }
-        if ((int)cell != next_cell || cell % COLS == 0)
-            cursor(cell);
-    } else if (next_cell >= 0 && ((int)cell != next_cell || cell % COLS == 0)) {
+        backend_cell(cell, value);
+        return;
+    }
+    if (next_cell >= 0 && ((int)cell != next_cell || cell % COLS == 0))
         putchar('\n');
-    }
     uint8_t ch = value;
-    if (terminal && ch >= 128) {
-        if (cp852 == (iconv_t)-1)
-            cp852 = iconv_open("UTF-8", "CP852");
-        char buf[4], *out = buf, *in = (char *)&ch;
-        size_t len = 1, space = sizeof buf;
-        if (cp852 == (iconv_t)-1 || iconv(cp852, &in, &len, &out, &space) == (size_t)-1)
-            putchar('?');
-        else
-            fwrite(buf, 1, sizeof buf - space, stdout);
-    } else {
-        putchar(ch < 32 || ch == 127 ? ' ' : ch);
-    }
+    putchar(ch < 32 || ch == 127 ? ' ' : ch);
     next_cell = cell + 1;
 }
 
@@ -173,7 +146,7 @@ void port_out(uint16_t port, uint8_t value)
         return;
     case 0x61:
         if (terminal && (speaker & 3) == 3 && (value & 3) != 3)
-            ioctl(STDOUT_FILENO, KIOCSOUND, 0);
+            backend_tone(0);
         speaker = value;
         return;
     case 0x43:
@@ -184,13 +157,8 @@ void port_out(uint16_t port, uint8_t value)
             divisor = value;
         } else {
             divisor |= value << 8;
-            /* Linux virtual consoles accept the PIT divisor directly.
-               Bound the tone in case the runner is interrupted. */
-            if (terminal && (speaker & 3) == 3 &&
-                ioctl(STDOUT_FILENO, KDMKTONE, (2000u << 16) | divisor) < 0) {
-                putchar('\a');
-                fflush(stdout);
-            }
+            if (terminal && (speaker & 3) == 3)
+                backend_tone(divisor);
         }
         high = !high;
         return;

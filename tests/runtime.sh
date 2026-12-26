@@ -10,6 +10,7 @@ flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -mno-red-zone)
 if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=(-g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 fi
-"${CC:-cc}" "${flags[@]}" -iquote runtime tests/runtime.c \
+"${CC:-cc}" "${flags[@]}" -iquote runtime -iquote runtime/platform/linux tests/runtime.c \
+    runtime/platform/linux/keyboard.c runtime/backend/raw/linux.c \
     runtime/{system,dos,video}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
 TZ=UTC0 "$tmp/test"

@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "cpu.h"
+#include "host.h"
 
 enum { DOS_PATH = 128, DOS_CWD = 64 };
 static char cwd[2][DOS_CWD];
@@ -133,8 +134,25 @@ static bool supported(const struct stat *st)
     return S_ISDIR(st->st_mode) || (S_ISREG(st->st_mode) && st->st_nlink == 1);
 }
 
-/* Resolve one actual directory entry. Prefer exact uppercase; otherwise
-   break case collisions deterministically, independently of readdir order. */
+/* The resolvers try the upper-case name first. Failing that, replace it by
+   the entry that folds to it. Break case collisions deterministically,
+   independently of readdir order. */
+bool dos_entry(DIR *dir, char name[13])
+{
+    char best[13] = "";
+    for (struct dirent *e; (e = readdir(dir));) {
+        char folded[13];
+        if (short_name(folded, e->d_name, strlen(e->d_name), false) &&
+            !strcmp(name, folded) && (!*best || strcmp(e->d_name, best) < 0))
+            strcpy(best, e->d_name);
+    }
+    if (*best)
+        strcpy(name, best);
+    return *best;
+}
+
+#ifndef _WIN32
+/* Resolve one actual directory entry. */
 static int lookup(int fd, char name[13], bool create, bool last)
 {
     struct stat st;
@@ -149,21 +167,14 @@ static int lookup(int fd, char name[13], bool create, bool last)
             close(copy);
             return 5;
         }
-        char best[13] = "";
         errno = 0;
-        for (struct dirent *e; (e = readdir(dir));) {
-            char folded[13];
-            if (short_name(folded, e->d_name, strlen(e->d_name), false) &&
-                !strcmp(name, folded) && (!*best || strcmp(e->d_name, best) < 0))
-                strcpy(best, e->d_name);
-        }
+        bool found = dos_entry(dir, name);
         int error = errno;
         closedir(dir);
         if (error)
             return 5;
-        if (!*best)
+        if (!found)
             return !last ? 3 : create ? 0 : 2;
-        strcpy(name, best);
         if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW))
             return 5;
     }
@@ -172,19 +183,8 @@ static int lookup(int fd, char name[13], bool create, bool last)
     return !last && !S_ISDIR(st.st_mode) ? 3 : 0;
 }
 
-static const char *root(char disk)
+static int host_resolve(char *out, size_t cap, const char *base, const char *path, bool create)
 {
-    if (disk == 'C')
-        return ".";
-    const char *env = getenv("TPC_DIR");
-    return env && *env ? env : tpc_dir;
-}
-
-static int resolve(char *out, size_t cap, const char *path, bool create)
-{
-    if (create && path[0] == 'D')
-        return 5;
-    const char *base = root(path[0]);
     size_t used = strlen(base);
     if (used >= cap || (path[0] == 'D' && *base != '/'))
         return 3;
@@ -225,6 +225,26 @@ static int resolve(char *out, size_t cap, const char *path, bool create)
     return error;
 }
 
+#define host_library() tpc_dir
+#define host_stat lstat
+#define host_child_stat(dir, parent, name, st) fstatat(dirfd(dir), name, st, AT_SYMLINK_NOFOLLOW)
+#define host_mkdir(path) mkdir(path, 0777)
+#define host_rename(src, dst) renameat2(AT_FDCWD, src, AT_FDCWD, dst, RENAME_NOREPLACE)
+#endif
+
+static int resolve(char *out, size_t cap, const char *path, bool create)
+{
+    const char *base = ".";
+    if (path[0] == 'D') {
+        if (create)
+            return 5;
+        base = getenv("TPC_DIR");
+        if (!base || !*base)
+            base = host_library();
+    }
+    return host_resolve(out, cap, base, path, create);
+}
+
 int dos_path(char *out, size_t cap, const char *guest, int create)
 {
     char path[DOS_PATH];
@@ -260,7 +280,7 @@ static void write_result(uint32_t dta, const char *name, const struct stat *st)
 {
     struct tm tm;
     unsigned date = 0x21, time = 0;
-    if (localtime_r(&st->st_mtime, &tm) && tm.tm_year >= 80 && tm.tm_year <= 207) {
+    if (host_local(st->st_mtime, &tm) && tm.tm_year >= 80 && tm.tm_year <= 207) {
         date = ((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday;
         time = (tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec / 2);
     }
@@ -315,7 +335,7 @@ static int find_file(const char *pattern)
             error = resolve(file, sizeof(file), q->directory, false);
             if (error)
                 return error;
-            if (lstat(file, &st) || !supported(&st) ||
+            if (host_stat(file, &st) || !supported(&st) ||
                 (!q->directories && S_ISDIR(st.st_mode)))
                 return 2;
             write_result(dta, slash + 1, &st);
@@ -342,7 +362,7 @@ static int find_file(const char *pattern)
             (*best && strcmp(name, best) >= 0))
             continue;
         struct stat st;
-        if (fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) ||
+        if (host_child_stat(dir, host, e->d_name, &st) ||
             !supported(&st) || (!q->directories && S_ISDIR(st.st_mode)))
             continue;
         strcpy(best, name);
@@ -384,20 +404,20 @@ static int path_operation(uint8_t ah)
     struct stat st;
     switch (ah) {
     case 0x39:
-        return mkdir(host, 0777) ? 5 : 0;
+        return host_mkdir(host) ? 5 : 0;
     case 0x3a:
         if (!strcmp(cwd[0], path + 3))
             return 16;
         return rmdir(host) ? 5 : 0;
     case 0x3b:
-        if (lstat(host, &st) || !S_ISDIR(st.st_mode) || strlen(path + 3) >= DOS_CWD)
+        if (host_stat(host, &st) || !S_ISDIR(st.st_mode) || strlen(path + 3) >= DOS_CWD)
             return 3;
         strcpy(cwd[path[0] - 'C'], path + 3);
         return 0;
     case 0x41:
         return unlink(host) ? 5 : 0;
     case 0x43:
-        if (lstat(host, &st) || !supported(&st))
+        if (host_stat(host, &st) || !supported(&st))
             return 5;
         if (al == 0) {
             wregs[CX] = attributes(&st);
@@ -414,7 +434,7 @@ static int path_operation(uint8_t ah)
             error = dos_path(dest, sizeof(dest), guest, 1);
         if (error)
             return error;
-        return renameat2(AT_FDCWD, host, AT_FDCWD, dest, RENAME_NOREPLACE) ? 5 : 0;
+        return host_rename(host, dest) ? 5 : 0;
     }
     default:
         return 1;

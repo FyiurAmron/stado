@@ -1,10 +1,10 @@
 #include "cpu.h"
 
 #include <errno.h>
-#include <poll.h>
+#include "host.h"
+#include "backend.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,9 +32,7 @@ static int pending = EOF;
 /* DOS status on redirected stdin is always idle. */
 static int key_ready(void)
 {
-    struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
-    return pending != EOF || (isatty(input.fd) && poll(&input, 1, 0) > 0
-                              && (input.revents & POLLIN));
+    return pending != EOF || host_input_ready();
 }
 
 static int read_key(void)
@@ -61,38 +59,12 @@ static int bios_key(int peek)
     static int after_cr;
     if (pending != EOF)
         return peek ? pending : read_key();
-    struct termios saved;
-    int tty = tcgetattr(STDIN_FILENO, &saved) == 0;
-    if (tty) {
-        struct termios mode = saved;
-        mode.c_lflag &= ~(ICANON | ECHO | ISIG);
-        mode.c_iflag &= ~(ICRNL | IXON);
-        mode.c_cc[VMIN] = 1;
-        mode.c_cc[VTIME] = 0;
-        if (tcsetattr(STDIN_FILENO, TCSANOW, &mode))
-            interrupt_error(0x16, "cannot set keyboard mode");
-    }
-    struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
-    int key;
-    do {
-        if (peek && (poll(&input, 1, 0) <= 0 || !(input.revents & (POLLIN | POLLHUP)))) {
-            key = EOF;
-            break;
-        }
-        key = read_key();
-        if (!tty && key == EOF && !errno)
-            exit(0);
-        if (!tty && key == '\n' && after_cr) {
-            after_cr = 0;
-            continue;
-        }
-        after_cr = key == '\r';
-        break;
-    } while (1);
-    if (tty)
-        tcsetattr(STDIN_FILENO, TCSANOW, &saved);
-    if (tty && key == 3)
-        exit(130);
+    int key = backend_key(peek);
+    if (key == EOF)
+        return EOF;
+    if (after_cr && key == '\n')
+        key = backend_key(peek);
+    after_cr = key == '\r';
     if (key == '\n')
         key = '\r';
     if (key == 127)
@@ -173,7 +145,7 @@ static void bios_clock(uint8_t ah)
 
     struct timespec now;
     struct tm local;
-    if (clock_gettime(CLOCK_REALTIME, &now) || !localtime_r(&now.tv_sec, &local))
+    if (host_clock(&now) || !host_local(now.tv_sec, &local))
         interrupt_error(0x1a, "BIOS clock unavailable");
 
     switch (ah) {
@@ -258,6 +230,7 @@ void dos_init(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+    host_init();
     /* loader.c initialized the IVT and conventional memory size before
        copying the default termination vectors into the PSP. */
     pending = EOF;

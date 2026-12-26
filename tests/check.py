@@ -14,6 +14,7 @@ from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from runner import command
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,7 +127,7 @@ exit
     return int(level), log.read_bytes(), ms, {script, log, status}
 
 
-def run(runner, compiler, case, stock):
+def run(runner, compiler, case, stock, wine=False):
     name, args, sources, outputs = case
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp) / "work"
@@ -145,8 +146,11 @@ def run(runner, compiler, case, stock):
             inputs.update(artifacts)
         else:
             env = {"TZ": "UTC", "LC_ALL": "C", "TPC_DIR": str(work), "TMPDIR": tmp}
+            cmd = command(runner, env, wine)
+            if wine:
+                env["TPC_DIR"] = "Z:" + str(work).replace("/", "\\")
             start = perf_counter()
-            proc = subprocess.run([runner, *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
+            proc = subprocess.run([*cmd, *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=15)
             ms = 1000 * (perf_counter() - start)
             code, log = proc.returncode, proc.stdout
@@ -183,14 +187,14 @@ def compare(expected, actual):
                          f"got {other[pos:pos+8].hex()} ({len(other)} bytes)")
 
 
-def check(reference, native, compiler, case, repeat):
+def check(reference, native, compiler, case, repeat, wine=False):
     samples = ([], [])
     expected = None
     for i in range(repeat):
         # Alternate order to distribute cache effects. Check every timed run.
         for side in (i % 2, 1 - i % 2):
             stock = side == 0 or native is None
-            result, ms = run(reference if stock else native, compiler, case, stock)
+            result, ms = run(reference if stock else native, compiler, case, stock, wine)
             samples[side].append(ms)
             if expected is None:
                 expected = result
@@ -208,6 +212,7 @@ def main():
     parser.add_argument("--dosbox-x", type=Path, help="DOSBox-X executable (default: DOSBOX_X or PATH)")
     parser.add_argument("--case", help="program, syntax, unit, make, load or A1 through A8")
     parser.add_argument("--control", action="store_true", help="compare two stock runs only")
+    parser.add_argument("--wine", action="store_true", help="run a Windows OUTPUT under Wine")
     parser.add_argument("--repeat", type=int, default=3, help="pairs per case (default: 3)")
     opts = parser.parse_args()
     if opts.repeat < 1:
@@ -236,11 +241,11 @@ def main():
     tests = [case for case in cases(tp55, opts.fixtures, opts.case) if not opts.case or case[0] == opts.case]
     if not tests:
         parser.error(f"unknown or unsupported case for {compiler}: {opts.case}")
-    label = "control" if opts.control else "static"
+    label = "control" if opts.control else "wine" if opts.wine else "static"
     print(f"{opts.repeat} pairs per case; median subprocess wall time (ms), staging excluded")
     for case in tests:
         try:
-            ref, test = check(reference, native, compiler, case, opts.repeat)
+            ref, test = check(reference, native, compiler, case, opts.repeat, opts.wine)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise SystemExit(f"{compiler} {case[0]}: {exc}") from exc
         print(f"{compiler.parent.name} {case[0]}: matched; DOSBox-X={ref:.3f} {label}={test:.3f}",

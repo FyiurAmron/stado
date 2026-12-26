@@ -113,13 +113,17 @@ def transfer_changes(output, blocks):
 def rebuild(directory, runtime, opt, expected=None):
     """Reproduce build.sh's sorted link or a direct runtime/*.c gen/*.c link."""
     require(re.fullmatch(r"-O[0123gsz]", opt), "invalid STADO_OPT")
-    sources = sorted(runtime.glob("*.c")) + sorted(directory.glob("*.c"))
+    platform = runtime / "platform/linux"
+    sources = sorted(runtime.glob("*.c")) + sorted(platform.glob("*.c"))
+    if platform.exists():
+        sources.append(runtime / "backend/raw/linux.c")
+    sources += sorted(directory.glob("*.c"))
     require(len({p.stem for p in sources}) == len(sources), "duplicate object name")
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
         env = dict(os.environ, TMPDIR=tmp)
         subprocess.run(
             [CC, "-std=gnu11", "-Werror=attributes", opt, "-iquote", runtime,
-             "-c", *sources], cwd=tmp, env=env, check=True, timeout=480,
+             "-iquote", platform, "-c", *sources], cwd=tmp, env=env, check=True, timeout=480,
         )
         objects = [Path(tmp) / (p.stem + ".o") for p in sources]
         for order, inputs in (("sorted objects", sorted(objects)), ("runtime first", objects)):
@@ -566,7 +570,7 @@ def audit(exe, output, directory):
     emitted = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2}),", source))
     require(emitted == image, "generated image differs from relocated input")
     for folder in (TOOL / "runtime", directory):
-        for path in folder.glob("*.[ch]"):
+        for path in folder.rglob("*.[ch]"):
             source_check(path, path.read_text())
     build = re.sub(r"(?m)^\s*#.*", "", (TOOL / "build.sh").read_text())
     require(not re.search(r"emu2|dosbox|dosemu|tpc-aot|capstone|trace|\.jit", build, re.I),
