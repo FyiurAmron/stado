@@ -2,7 +2,7 @@
 # Build the reusable static libraries separately from any DOS image.
 set -euo pipefail
 usage() {
-    echo "usage: $0 linux|windows raw|sdl3 OUTPUT_DIR" >&2
+    echo "usage: $0 linux|windows mini|sys|sdl3 OUTPUT_DIR" >&2
     exit 2
 }
 [[ $# == 3 && -n $3 ]] || usage

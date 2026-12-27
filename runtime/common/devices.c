@@ -183,8 +183,26 @@ static void strobe(void)
         charge[i] = 24 + ((int)axes[i] + 32768) / 128;
 }
 
+void devices_reset(void)
+{
+    midi_reset();
+    if (dsp.playing)
+        backend_pcm(NULL, 0, 0);
+    memset(&dsp, 0, sizeof dsp);
+    dsp.rate = 8000;
+    memset(&dma, 0, sizeof dma);
+}
+
+static int opl_port(uint16_t port)
+{
+    return port == 0x388 || port == 0x389 || port == 0x220 || port == 0x221 ||
+           port == 0x228 || port == 0x229;
+}
+
 uint8_t device_read(uint16_t port)
 {
+    if (port == 0x330 || port == 0x331)
+        return midi_read(port);
     if (port == 0x201) {
         uint8_t value = switches;
         for (unsigned i = 0; i < 2; ++i)
@@ -194,7 +212,7 @@ uint8_t device_read(uint16_t port)
             }
         return value;
     }
-    if (!backend_audio())
+    if (!(backend_audio() & (opl_port(port) ? AUDIO_OPL : AUDIO_PCM)))
         return 0xff;
     switch (port) {
     case 0x220: case 0x228: case 0x388: return opl_status();
@@ -209,11 +227,15 @@ uint8_t device_read(uint16_t port)
 
 void device_write(uint16_t port, uint8_t value)
 {
+    if (port == 0x330 || port == 0x331) {
+        midi_write(port, value);
+        return;
+    }
     if (port == 0x201) {
         strobe();
         return;
     }
-    if (!backend_audio())
+    if (!(backend_audio() & (opl_port(port) ? AUDIO_OPL : AUDIO_PCM)))
         return;
     switch (port) {
     case 0x220: case 0x228: case 0x388: opl.reg = value; break;

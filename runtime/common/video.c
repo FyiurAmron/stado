@@ -3,7 +3,6 @@
 #include "devices.h"
 #include "host.h"
 #include <stdio.h>
-#include <stdlib.h>
 
 static int terminal, next_cell = -1;
 static uint8_t crtc, speaker, retrace, pic_mask;
@@ -50,16 +49,9 @@ int service_irq(void)
     return 0;
 }
 
-static void silence(void)
-{
-    if (terminal && (speaker & 3) == 3)
-        backend_tone(0);
-}
-
 void video_init(void)
 {
     terminal = backend_init();
-    atexit(silence);
     SetMemAbsB(0x449, 3);
     SetMemAbsW(0x44a, COLS);
     SetMemAbsW(0x450, 0);
@@ -231,7 +223,8 @@ static int device_port(uint16_t port)
         case 6: case 10: case 12: case 14: return 1;
         }
     }
-    return (port >= 0x220 && port <= 0x22f) || port == 0x201 ||
+    return port == 0x330 || port == 0x331 ||
+           (port >= 0x220 && port <= 0x22f) || port == 0x201 ||
            port == 0x388 || port == 0x389;
 }
 

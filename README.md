@@ -16,7 +16,7 @@ executables used in other DOS reverse-engineering projects, e.g. compilers.
 
 Full support of DOS/BIOS interface is not a goal. Any feature introducing
 performance regressions for existing core corpus executables on Linux
-with the `raw` backend will be rejected.
+with the `mini` backend will be rejected.
 
 ## Copyright and licensing
 
@@ -44,10 +44,15 @@ graphics modes or other hardware services will require additional support.
 
 | Target | Backend | Text output | PC speaker |
 | --- | --- | --- | --- |
-| Linux x86-64 | `raw` | ANSI terminal | Console or bell |
-| Windows x86-64 | `raw` | Win32 console | Bell |
-| Linux x86-64 | `sdl3` | SDL3 window | Square wave |
-| Windows x86-64 | `sdl3` | SDL3 window | Square wave |
+| Linux x64 | `mini` | ANSI terminal | None |
+| Win x64 | `mini` | Win32 console | None |
+| Linux x64 | `sys` | ANSI terminal | Console/bell |
+| Win x64 | `sys` | Win32 console | Bell |
+| Linux x64 | `sdl3` | SDL3 window | Square wave |
+| Win x64 | `sdl3` | SDL3 window | Square wave |
+
+`sys` adds speaker support and native PCM and MIDI output via ALSA on Linux and
+WinMM on Windows. See [audio configuration](docs/audio.md).
 
 The target and backend are selected at compile time. Generated C is independent
 of both. The runtime consists of a common library implementing DOS and BIOS
@@ -61,6 +66,7 @@ Clang or GCC 15+ with `musttail` support for actual recompilation.
 Additional requirements:
 
 - Windows target on Linux: MinGW-w64 GCC 15+ and binutils.
+- Linux `sys`: ALSA development files (`libasound`).
 - Linux `sdl3`: SDL3 3.2+ development files and `pkg-config`.
 - Windows `sdl3`: MinGW-w64 SDL3 headers, import library and DLL.
 
@@ -72,10 +78,10 @@ cargo fetch --locked
 build/tmp/program
 ```
 
-The default target is `linux` and the default backend is `raw`.
+The default target is `linux` and the default backend is `mini`.
 
 ```sh
-./build.sh [--target linux|windows] [--backend raw|sdl3] INPUT.EXE OUTPUT
+./build.sh [--target linux|windows] [--backend mini|sys|sdl3] INPUT.EXE OUTPUT
 ```
 
 Pass DOS arguments directly to the executable. Use DOS 8.3 filenames.
@@ -117,9 +123,11 @@ python3 -B tests/branches.py  # requires DOSBox-X
 Platform and backend tests require no DOS executables. Windows tests use Wine.
 
 ```sh
-tests/platform.sh linux raw
+tests/platform.sh linux mini
+tests/platform.sh linux sys
 tests/platform.sh linux sdl3
-tests/platform.sh windows raw
+tests/platform.sh windows mini
+tests/platform.sh windows sys
 tests/platform.sh windows sdl3
 ```
 

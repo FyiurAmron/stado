@@ -11,6 +11,6 @@ if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=(-g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 fi
 "${CC:-cc}" "${flags[@]}" -iquote runtime -iquote runtime/platform/linux tests/runtime.c \
-    runtime/platform/linux/keyboard.c runtime/backend/raw/linux.c \
-    runtime/common/{system,dos,video,devices}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
+    runtime/platform/linux/keyboard.c runtime/backend/console/linux.c \
+    runtime/common/{system,dos,video,devices,uart}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
 TZ=UTC0 "$tmp/test"

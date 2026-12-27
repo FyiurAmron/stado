@@ -12,7 +12,7 @@ from runner import command
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(directory, wine, raw):
+def check(directory, wine, console):
     scratch = ROOT / "build/tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
@@ -38,8 +38,8 @@ def check(directory, wine, raw):
                 raise ValueError(f"HELPME: missing {marker!r}")
         if config.read_bytes() != original:
             raise ValueError("HELPME changed settings after declining setup")
-        if raw and b"requires the sdl3 backend" not in run("PIZZA", b"", 125).stderr:
-            raise ValueError("PIZZA: missing raw graphics diagnostic")
+        if console and b"requires the sdl3 backend" not in run("PIZZA", b"", 125).stderr:
+            raise ValueError("PIZZA: missing console graphics diagnostic")
         for missing in (False, True): # without settings, GAME closes a null FILE
             if missing:
                 config.unlink()
@@ -52,6 +52,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--wine", action="store_true")
-    parser.add_argument("--raw", action="store_true")
+    parser.add_argument("--console", action="store_true")
     args = parser.parse_args()
-    check(args.directory.resolve(), args.wine, args.raw)
+    check(args.directory.resolve(), args.wine, args.console)

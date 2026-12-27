@@ -4,26 +4,35 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
 target=linux
-backend=raw
+backend=mini
 joined=()
 usage() {
-    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] [--join OTHER.EXE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
+    echo "usage: $0 [--target linux|windows] [--backend mini|sys|sdl3] [--join OTHER.EXE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
+    echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
 while [[ ${1:-} == --* ]]; do
     if [[ $1 == --capabilities && $# == 1 && ${#joined[@]} == 0 ]]; then
         # Report compiled features; device availability is host-dependent.
         case "$target:$backend" in
-            linux:raw) video=ansi; sound=console-or-bell ;;
-            windows:raw) video=win32-console; sound=bell ;;
+            linux:mini) video=ansi; sound=none ;;
+            windows:mini) video=win32-console; sound=none ;;
+            linux:sys) video=ansi; sound=console-or-bell ;;
+            windows:sys) video=win32-console; sound=bell ;;
             linux:sdl3|windows:sdl3) video=window; sound=square-wave ;;
             *) usage ;;
         esac
         devices=false
         if [[ $backend == sdl3 ]]; then devices=true; fi
-        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s,"joystick":%s}\n' \
-            "$target" "$backend" "$video" "$sound" "$devices" "$devices" "$devices" "$devices"
+        pcm=$devices
+        midi=false
+        if [[ $backend == sys ]]; then
+            pcm=true
+            midi=true
+        fi
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s,"joystick":%s,"midi":%s}\n' \
+            "$target" "$backend" "$video" "$sound" "$devices" "$pcm" "$devices" "$devices" "$midi"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage

@@ -3,10 +3,10 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
-usage() { echo "usage: $0 [linux|windows] [raw|sdl3]" >&2; exit 2; }
+usage() { echo "usage: $0 [linux|windows] [mini|sys|sdl3]" >&2; exit 2; }
 [[ $# -le 2 ]] || usage
 target=${1:-linux}
-backend=${2:-raw}
+backend=${2:-mini}
 source runtime/toolchain.sh
 mkdir -p build/tmp
 work=$(mktemp -d "$here/build/tmp/platform.XXXXXXXX")
@@ -19,7 +19,19 @@ if [[ $target == windows ]]; then
     export WINEPREFIX="$here/build/tmp/wine-platform" WINEDEBUG=-all
     launcher=(timeout 60 wine)
 fi
-if [[ $backend == sdl3 ]]; then
+if [[ $backend == mini ]]; then
+    fixtures+=(mini)
+    "$here/build.sh" --target "$target" --backend mini --capabilities |
+        grep -q '"speaker":"none"'
+elif [[ $backend == sys ]]; then
+    fixtures+=(sys)
+    unset STADO_MIDI
+    export ALSA_CONFIG_PATH="$work/alsa.conf" STADO_PCM=default
+    cat > "$ALSA_CONFIG_PATH" <<EOF
+pcm.null { type null }
+pcm.!default { type file slave.pcm "null" file "$work/pcm.bin" format "raw" }
+EOF
+elif [[ $backend == sdl3 ]]; then
     fixtures+=(sdl3)
     export STADO_SDL_WINDOW=1 SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy
     if [[ $target == windows ]]; then
@@ -27,7 +39,7 @@ if [[ $backend == sdl3 ]]; then
     fi
 fi
 cd "$work"
-# Both libraries implement exactly the backend.h entry points.
+# Each backend implements exactly the backend.h entry points.
 nm -A -g --defined-only "libstado-$backend.a" | awk '/:backend.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
 diff -u - exports <<'EOF'
 backend_audio
@@ -37,6 +49,8 @@ backend_frame
 backend_init
 backend_joystick
 backend_key
+backend_midi_open
+backend_midi_send
 backend_opl
 backend_pcm
 backend_pcm_control
@@ -54,10 +68,29 @@ for fixture in "${fixtures[@]}"; do
         wrap=(-Wl,--wrap=__imp_GetFileAttributesA)
     elif [[ $fixture == sdl3 ]]; then
         wrap=(-Wl,--wrap=OPL3_GenerateResampled)
+    elif [[ $fixture == sys ]]; then
+        wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
     fi
     "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
         "${wrap[@]}" libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
-    "${launcher[@]}" "./$runner"
+    if [[ $fixture == mini ]]; then
+        "${launcher[@]}" "./$runner" > transcript
+        printf '\a' | cmp - transcript
+        nm -u libstado-mini.a > imports
+        if grep -E ' (ioctl|__imp_MessageBeep)$' imports; then
+            echo "unexpected speaker dependency in mini" >&2
+            exit 1
+        fi
+        echo "Silent PIT, speaker port and console BEL passed"
+    else
+        "${launcher[@]}" "./$runner"
+    fi
+    if [[ $fixture == sys ]]; then
+        STADO_PCM=off "${launcher[@]}" "./$runner"
+    fi
+    if [[ $fixture == sys && $target == linux ]]; then
+        python3 -B -c 'assert open("pcm.bin", "rb").read() == bytes(range(256)) * 64'
+    fi
     [[ $(<ORIGINAL) == original ]]
 done
 

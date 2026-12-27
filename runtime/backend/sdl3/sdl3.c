@@ -402,11 +402,14 @@ static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, in
     }
 }
 
+int backend_midi_open(void) { return 0; }
+void backend_midi_send(uint32_t message) { (void)message; }
+
 int backend_audio(void)
 {
     static bool tried;
     if (tried || !interactive)
-        return audio != NULL;
+        return audio ? AUDIO_PCM | AUDIO_OPL : 0;
     tried = true;
     open_window();
     SDL_AudioSpec spec = { .format = SDL_AUDIO_S16, .channels = 1, .freq = MIX_RATE };
@@ -414,7 +417,7 @@ int backend_audio(void)
         audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
                                            mix_audio, NULL);
         if (audio && SDL_ResumeAudioStreamDevice(audio))
-            return 1;
+            return AUDIO_PCM | AUDIO_OPL;
         if (audio)
             SDL_DestroyAudioStream(audio);
         audio = NULL;

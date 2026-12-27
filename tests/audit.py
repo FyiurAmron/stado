@@ -111,12 +111,12 @@ def transfer_changes(output, blocks):
 
 
 def rebuild(directory, runtime, opt, expected=None):
-    """Reproduce the Linux raw link independently, including archive order."""
+    """Reproduce the Linux mini link independently, including archive order."""
     require(re.fullmatch(r"-O[0123gsz]", opt), "invalid STADO_OPT")
     platform = runtime / "platform/linux"
     sources = sorted((runtime / "common").glob("*.c")) + sorted(platform.glob("*.c"))
     if platform.exists():
-        sources.append(runtime / "backend/raw/linux.c")
+        sources.append(runtime / "backend/console/linux.c")
     sources += sorted(directory.glob("*.c"))
     require(len({p.stem for p in sources}) == len(sources), "duplicate object name")
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:

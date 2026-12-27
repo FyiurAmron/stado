@@ -1,6 +1,6 @@
 # Shared by build.sh and runtime/build.sh. Call build_runtime in a fresh
 # directory. The generated objects use only cpu.h, independent of backend.
-[[ $target =~ ^(linux|windows)$ && $backend =~ ^(raw|sdl3)$ ]] || usage
+[[ $target =~ ^(linux|windows)$ && $backend =~ ^(mini|sys|sdl3)$ ]] || usage
 opt="${STADO_OPT--O3}"
 case "$opt" in
     -O[0123gsz]) ;;
@@ -23,7 +23,16 @@ flags=(-std=gnu11 -Werror=attributes "$opt" -iquote "$runtime"
        -iquote "$runtime/platform/$target" "-DSTADO_${target^^}")
 libs=()
 backend_flags=()
-implementation="$runtime/backend/raw/$target.c"
+implementation="$runtime/backend/console/$target.c"
+if [[ $backend == sys ]]; then
+    backend_flags+=(-DSTADO_SYS)
+    if [[ $target == windows ]]; then
+        libs=(-lwinmm)
+    else
+        backend_flags+=(-pthread)
+        libs=(-lasound -pthread)
+    fi
+fi
 if [[ $backend == sdl3 ]]; then
     implementation="$runtime/backend/sdl3/sdl3.c"
     if [[ $target == windows ]]; then

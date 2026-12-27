@@ -4,9 +4,9 @@
 compatibility targets. Each target directory has a `README.md` listing the
 required files and any test overrides.
 
-## Core runtime benchmark (Linux, `raw`)
+## Core runtime benchmark (Linux, `mini`)
 
-Only Linux `raw` builds of core programs must pass this performance check.
+Only Linux `mini` builds of core programs must pass this performance check.
 Changes to shared code and support for `ext/` programs are subject to it.
 
 Use the same host, compiler, flags and DOS inputs for both builds. Run from
@@ -49,7 +49,7 @@ python3 -B tests/check.py --wine "$exe" "$out" "$out.gen"
 ```
 
 Use `--backend sdl3` to check the SDL3 backend on either target.
-`audit.py` applies to Linux `raw` executables only.
+`audit.py` applies to Linux `mini` executables only.
 
 `check.py` compares exit status, diagnostics and output bytes with TPC under
 DOSBox-X (`dosbox-x` on `PATH` or `DOSBOX_X`). `audit.py` checks the linked

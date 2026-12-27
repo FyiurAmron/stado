@@ -2,8 +2,8 @@
 #include <windows.h>
 #include <stdio.h>
 #include "backend.h"
-#include "no_audio_card.h"
 #include "host.h"
+#include "console_devices.h"
 
 static HANDLE console;
 static CONSOLE_SCREEN_BUFFER_INFO saved;
@@ -43,12 +43,14 @@ void backend_cell(unsigned cell, uint16_t value)
     WriteConsoleOutputCharacterW(console, &wc, 1, position(cell), &count);
 }
 
+#ifdef STADO_SYS
 void backend_tone(uint16_t divisor)
 {
-    /* No asynchronous PC speaker on Win32 raw. Use the console bell. */
+    /* No asynchronous PC speaker on Win32. Use the console bell. */
     if (divisor)
         MessageBeep((UINT)-1);
 }
+#endif
 
 int backend_key(int peek) { return host_bios_key(peek); }
 int backend_scan(void) { return 0; }

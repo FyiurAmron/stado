@@ -1,17 +1,26 @@
 #include "backend.h"
-#include "no_audio_card.h"
 #include "host.h"
 #include <iconv.h>
-#include <linux/kd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef STADO_SYS
+#include <linux/kd.h>
 #include <sys/ioctl.h>
+#endif
+#include "console_devices.h"
 
 static int attr = -1, next_cell = -1;
 static iconv_t cp852 = (iconv_t)-1;
+#ifdef STADO_SYS
+static int sounding;
+#endif
 
 static void reset(void)
 {
+#ifdef STADO_SYS
+    if (sounding)
+        backend_tone(0);
+#endif
     if (attr >= 0)
         fputs("\033[0m\n", stdout);
     if (cp852 != (iconv_t)-1)
@@ -60,15 +69,21 @@ void backend_cell(unsigned cell, uint16_t value)
     next_cell = cell + 1;
 }
 
+#ifdef STADO_SYS
 void backend_tone(uint16_t divisor)
 {
-    if (!divisor)
-        ioctl(STDOUT_FILENO, KIOCSOUND, 0);
-    else if (ioctl(STDOUT_FILENO, KDMKTONE, (2000u << 16) | divisor) < 0) {
+    if (!divisor) {
+        if (sounding)
+            ioctl(STDOUT_FILENO, KIOCSOUND, 0);
+        sounding = 0;
+    } else if (ioctl(STDOUT_FILENO, KDMKTONE, (2000u << 16) | divisor) < 0) {
         putchar('\a');
         fflush(stdout);
+    } else {
+        sounding = 1;
     }
 }
+#endif
 
 int backend_key(int peek) { return host_bios_key(peek); }
 int backend_scan(void) { return 0; }

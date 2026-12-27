@@ -16,7 +16,10 @@ int backend_scan(void);
 
 /* Optional devices. PCM bytes are unsigned mono and must be copied before
    returning. A zero length stops playback. Only the guest thread calls in. */
-int backend_audio(void);
+enum { AUDIO_PCM = 1, AUDIO_OPL = 2 };
+int backend_audio(void); /* available device bits */
+int backend_midi_open(void);
+void backend_midi_send(uint32_t message); /* status byte first, low to high */
 void backend_opl(uint8_t reg, uint8_t value);
 void backend_pcm(const uint8_t *data, unsigned length, unsigned rate);
 int backend_pcm_done(void);

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "devices.h"
 #ifdef STADO_JOIN
 #include "linked.h"
 #include <setjmp.h>
@@ -148,6 +149,7 @@ void dos_overlay(uint32_t name, uint32_t args)
             }
         }
         command_tail[len] = 0;
+        devices_reset();
         current = next;
         longjmp(restart, 1);
     }
