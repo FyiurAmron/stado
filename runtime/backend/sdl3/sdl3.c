@@ -1,15 +1,20 @@
-/* SDL owns presentation and input only. The BIOS page and PIT live in common. */
+/* SDL owns presentation, input and audio. Guest ports live in common. */
 #include "backend.h"
 #include "host.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "nuked/opl3.h"
+
+enum { MIX_RATE = 48000 };
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *screen;
 static SDL_AudioStream *audio;
 static SDL_AtomicInt frequency;
+static opl3_chip fm;
+static bool fm_active;
 static uint16_t cells[ROWS * COLS];
 static unsigned cursor;
 static bool interactive, dirty;
@@ -310,7 +315,7 @@ int backend_key(int peek)
     }
 }
 
-static void SDLCALL square_wave(void *data, SDL_AudioStream *stream, int bytes, int total)
+static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, int total)
 {
     (void)data;
     (void)total;
@@ -322,29 +327,62 @@ static void SDLCALL square_wave(void *data, SDL_AudioStream *stream, int bytes, 
         if (!count)
             break;
         for (int i = 0; i < count; ++i) {
-            phase = (phase + hz) % 48000;
-            samples[i] = !hz ? 0 : phase < 24000 ? 2400 : -2400;
+            phase = (phase + hz) % MIX_RATE;
+            int sample = !hz ? 0 : phase < MIX_RATE / 2 ? 2400 : -2400;
+            if (fm_active) {
+                int16_t pair[2];
+                OPL3_GenerateResampled(&fm, pair);
+                sample += (pair[0] + pair[1]) / 2;
+            }
+            samples[i] = SDL_clamp(sample, INT16_MIN, INT16_MAX);
         }
         SDL_PutAudioStreamData(stream, samples, count * 2);
         bytes -= count * 2;
     }
 }
 
+int backend_audio(void)
+{
+    static bool tried;
+    if (tried || !interactive)
+        return audio != NULL;
+    tried = true;
+    open_window();
+    SDL_AudioSpec spec = { .format = SDL_AUDIO_S16, .channels = 1, .freq = MIX_RATE };
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
+                                           mix_audio, NULL);
+        if (audio && SDL_ResumeAudioStreamDevice(audio))
+            return 1;
+        if (audio)
+            SDL_DestroyAudioStream(audio);
+        audio = NULL;
+    }
+    fprintf(stderr, "stado: SDL audio unavailable: %s\n", SDL_GetError());
+    return 0;
+}
+
 void backend_tone(uint16_t divisor)
 {
-    if (!divisor) {
-        SDL_SetAtomicInt(&frequency, 0);
-        return;
+    if (!divisor || backend_audio())
+        SDL_SetAtomicInt(&frequency, divisor ? 1193182 / divisor : 0);
+}
+
+void backend_opl(uint8_t reg, uint8_t value)
+{
+    if (audio && SDL_LockAudioStream(audio)) {
+        /* Reset selects OPL2 compatibility mode. Only bank zero is wired.
+           The YM3812 gates waveform writes on register 1 bit 5, unlike
+           the YMF262 in compatibility mode. */
+        static bool waveforms;
+        if (!fm_active) {
+            OPL3_Reset(&fm, MIX_RATE);
+            fm_active = true;
+        }
+        if (reg == 1)
+            waveforms = (value & 0x20) != 0;
+        else if (reg < 0xe0 || waveforms)
+            OPL3_WriteRegBuffered(&fm, reg, value);
+        SDL_UnlockAudioStream(audio);
     }
-    open_window();
-    if (!audio) {
-        SDL_AudioSpec spec = { .format = SDL_AUDIO_S16, .channels = 1, .freq = 48000 };
-        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
-            fail("audio initialization");
-        audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
-                                          square_wave, NULL);
-        if (!audio || !SDL_ResumeAudioStreamDevice(audio))
-            fail("speaker");
-    }
-    SDL_SetAtomicInt(&frequency, 1193182 / divisor);
 }

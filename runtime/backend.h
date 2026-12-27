@@ -14,4 +14,8 @@ int backend_key(int peek);
 void backend_frame(const uint8_t *pixels, const uint32_t *palette);
 int backend_scan(void);
 
+/* Optional devices. Only the guest thread calls in. */
+int backend_audio(void);
+void backend_opl(uint8_t reg, uint8_t value);
+
 #endif

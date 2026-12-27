@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "no_audio_card.h"
 #include "host.h"
 #include <iconv.h>
 #include <linux/kd.h>

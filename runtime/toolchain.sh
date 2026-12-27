@@ -39,5 +39,10 @@ build_runtime() {
     "$cc" "${flags[@]}" -c "$runtime/common/"*.c "$runtime/platform/$target/"*.c
     "$ar" rcs libstado-common.a ./*.o
     "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$implementation" -o backend.o
-    "$ar" rcs "libstado-$backend.a" backend.o
+    local objects=(backend.o)
+    if [[ $backend == sdl3 ]]; then
+        "$cc" "${flags[@]}" -c "$runtime/backend/sdl3/nuked/opl3.c" -o opl3.o
+        objects+=(opl3.o)
+    fi
+    "$ar" rcs "libstado-$backend.a" "${objects[@]}"
 }

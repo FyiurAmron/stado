@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include "backend.h"
+#include "no_audio_card.h"
 #include "host.h"
 
 static HANDLE console;

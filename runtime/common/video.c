@@ -1,5 +1,6 @@
 #include "cpu.h"
 #include "backend.h"
+#include "devices.h"
 #include "host.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -218,8 +219,15 @@ static uint16_t pit_count(void)
     return period - ticks % period;
 }
 
+static int device_port(uint16_t port)
+{
+    return port == 0x388 || port == 0x389;
+}
+
 uint8_t port_in(uint16_t port)
 {
+    if (device_port(port))
+        return device_read(port);
     switch (port) {
     case 0x21: return pic_mask;
     case 0x60: return scan;
@@ -228,8 +236,8 @@ uint8_t port_in(uint16_t port)
         if (++component == 3) { component = 0; ++dac; }
         return v >> 2;
     }
-    /* Open bus: no joystick, AdLib or Sound Blaster. */
-    case 0x201: case 0x388: case 0x22a: case 0x22c: case 0x22e: return 0xff;
+    /* Open bus: no joystick or Sound Blaster. */
+    case 0x201: case 0x22a: case 0x22c: case 0x22e: return 0xff;
     case 0x40: {
         uint16_t count = latched ? pit_latch : pit_count();
         pit_read_high ^= 1;
@@ -247,6 +255,10 @@ void port_out(uint16_t port, uint8_t value)
 {
     static uint16_t position;
     static int high;
+    if (device_port(port)) {
+        device_write(port, value);
+        return;
+    }
     switch (port) {
     case 0x3c7: case 0x3c8: dac = value; component = 0; return;
     case 0x3c9: {
@@ -257,7 +269,7 @@ void port_out(uint16_t port, uint8_t value)
     }
     case 0x20: return;
     case 0x21: pic_mask = value; return;
-    case 0x201: case 0x388: case 0x389: case 0x226: case 0x22c: return;
+    case 0x201: case 0x226: case 0x22c: return;
     /* DMA channel 1 has no attached audio device. */
     case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83: return;
     case 0x40:

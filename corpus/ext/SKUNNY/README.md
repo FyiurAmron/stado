@@ -22,4 +22,6 @@ Keep that directory to retain settings.
 
 Press Space through the intro, Enter to start, and use the arrow keys to
 move. Escape followed by Y returns to the menu. VGA mode 13h requires SDL3.
-Sound Blaster, AdLib and joystick hardware are unavailable.
+In Game Setup, select Music for AdLib. Sound Blaster and joystick hardware
+are unavailable.
+See [audio support](../../../docs/audio.md) for limitations.

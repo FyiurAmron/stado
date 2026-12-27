@@ -28,13 +28,15 @@ if [[ $backend == sdl3 ]]; then
 fi
 cd "$work"
 # Both libraries implement exactly the backend.h entry points.
-nm -g --defined-only "libstado-$backend.a" | awk '$2 == "T" {print $3}' | LC_ALL=C sort > exports
+nm -A -g --defined-only "libstado-$backend.a" | awk '/:backend.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
 diff -u - exports <<'EOF'
+backend_audio
 backend_cell
 backend_cursor
 backend_frame
 backend_init
 backend_key
+backend_opl
 backend_scan
 backend_tone
 EOF
@@ -46,6 +48,8 @@ for fixture in "${fixtures[@]}"; do
     wrap=()
     if [[ $fixture == files && $target == windows ]]; then
         wrap=(-Wl,--wrap=__imp_GetFileAttributesA)
+    elif [[ $fixture == sdl3 ]]; then
+        wrap=(-Wl,--wrap=OPL3_GenerateResampled)
     fi
     "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
         "${wrap[@]}" libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"

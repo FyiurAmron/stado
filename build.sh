@@ -20,10 +20,10 @@ while [[ ${1:-} == --* ]]; do
             linux:sdl3|windows:sdl3) video=window; sound=square-wave ;;
             *) usage ;;
         esac
-        graphics=false
-        if [[ $backend == sdl3 ]]; then graphics=true; fi
-        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s}\n' \
-            "$target" "$backend" "$video" "$sound" "$graphics"
+        devices=false
+        if [[ $backend == sdl3 ]]; then devices=true; fi
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"adlib":%s}\n' \
+            "$target" "$backend" "$video" "$sound" "$devices" "$devices"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage
