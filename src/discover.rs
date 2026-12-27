@@ -254,7 +254,10 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
                     let callee = image.code.get(linear(target)..).unwrap_or_default();
                     let prior = &image.code[..at];
                     let handler = match prior {
+                        // IRQ installer takes ES:DI and AL. Drivers can pass
+                        // a configured IRQ in AL and use BX to copy CS to ES.
                         [.., 0xbf, a, b, 0x8c, 0xc8, 0x8e, 0xc0, 0xb0, _]
+                        | [.., 0xbf, a, b, 0x8c, 0xcb, 0x8e, 0xc3]
                             if callee.starts_with(&[0x50, 0x3c, 8, 0x73, 7, 4, 8, 0xe8]) =>
                         {
                             Some((seg, u16::from_le_bytes([*a, *b])))
@@ -309,9 +312,10 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
             }
             // DOS set-vector: mov dx,handler; push cs; pop ds; mov ax,25xxh; int 21h.
             if i.bytes == [0xcd, 0x21] {
-                if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, _, 0x25]
-                | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, _, 0x25] = &image.code[..at]
+                if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, vector, 0x25]
+                | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, vector, 0x25] = &image.code[..at]
                 {
+                    plan.irq |= matches!(vector, 8 | 9 | 15);
                     let handler = (seg, u16::from_le_bytes([*a, *b]));
                     plan.roots.insert(linear(handler));
                     pending.push(handler);
@@ -516,7 +520,11 @@ mod tests {
         ]);
         let p = direct_only(&img);
         assert!(p.roots.contains(&15));
+        assert!(!p.irq);
         assert_eq!(p.code[&15].opcode, Opcode::Iret);
         assert!(!p.code.contains_key(&14));
+        let mut irq = img;
+        irq.code[6] = 15;
+        assert!(direct_only(&irq).irq);
     }
 }

@@ -15,6 +15,12 @@ static SDL_AudioStream *audio;
 static SDL_AtomicInt frequency;
 static opl3_chip fm;
 static bool fm_active;
+static struct {
+    uint8_t samples[65536];
+    unsigned size, index, fraction, rate;
+    bool paused, muted;
+    SDL_AtomicInt done;
+} pcm;
 static uint16_t cells[ROWS * COLS];
 static unsigned cursor;
 static bool interactive, dirty;
@@ -334,6 +340,15 @@ static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, in
                 OPL3_GenerateResampled(&fm, pair);
                 sample += (pair[0] + pair[1]) / 2;
             }
+            if (!pcm.paused && pcm.index < pcm.size) {
+                if (!pcm.muted)
+                    sample += (pcm.samples[pcm.index] - 128) * 112;
+                pcm.fraction += pcm.rate;
+                pcm.index += pcm.fraction / MIX_RATE;
+                pcm.fraction %= MIX_RATE;
+                if (pcm.index >= pcm.size)
+                    SDL_SetAtomicInt(&pcm.done, 1);
+            }
             samples[i] = SDL_clamp(sample, INT16_MIN, INT16_MAX);
         }
         SDL_PutAudioStreamData(stream, samples, count * 2);
@@ -383,6 +398,33 @@ void backend_opl(uint8_t reg, uint8_t value)
             waveforms = (value & 0x20) != 0;
         else if (reg < 0xe0 || waveforms)
             OPL3_WriteRegBuffered(&fm, reg, value);
+        SDL_UnlockAudioStream(audio);
+    }
+}
+
+void backend_pcm(const uint8_t *data, unsigned length, unsigned rate)
+{
+    if (length > sizeof pcm.samples || !audio || !SDL_LockAudioStream(audio))
+        return;
+    if (length)
+        SDL_memcpy(pcm.samples, data, length);
+    pcm.size = length;
+    pcm.index = pcm.fraction = 0;
+    pcm.rate = rate;
+    SDL_SetAtomicInt(&pcm.done, !length);
+    SDL_UnlockAudioStream(audio);
+}
+
+int backend_pcm_done(void)
+{
+    return SDL_GetAtomicInt(&pcm.done);
+}
+
+void backend_pcm_control(int paused, int muted)
+{
+    if (audio && SDL_LockAudioStream(audio)) {
+        pcm.paused = paused;
+        pcm.muted = muted;
         SDL_UnlockAudioStream(audio);
     }
 }

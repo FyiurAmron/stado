@@ -38,6 +38,10 @@ int service_irq(void)
         frame = ns + 14285714;
         backend_frame(mem + 0xa0000, palette);
     }
+    if (!(pic_mask & 0x80) && GetMemAbsW(4 * 15 + 2) && sound_irq()) {
+        dos_interrupt(15); /* master PIC IRQ7 */
+        return 1;
+    }
     if (ns >= tick && !(pic_mask & 1) && GetMemAbsW(34)) {
         tick = ns + (timer ? timer : 65536ULL)*1000000000ULL/1193182;
         dos_interrupt(8);
@@ -221,7 +225,14 @@ static uint16_t pit_count(void)
 
 static int device_port(uint16_t port)
 {
-    return port == 0x388 || port == 0x389;
+    /* Allow probing reset, data and status at alternative SB bases. */
+    if (port >= 0x210 && port < 0x300) {
+        switch (port & 15) {
+        case 6: case 10: case 12: case 14: return 1;
+        }
+    }
+    return (port >= 0x220 && port <= 0x22f) ||
+           port == 0x388 || port == 0x389;
 }
 
 uint8_t port_in(uint16_t port)
@@ -236,8 +247,7 @@ uint8_t port_in(uint16_t port)
         if (++component == 3) { component = 0; ++dac; }
         return v >> 2;
     }
-    /* Open bus: no joystick or Sound Blaster. */
-    case 0x201: case 0x22a: case 0x22c: case 0x22e: return 0xff;
+    case 0x201: return 0xff; /* open bus: no joystick */
     case 0x40: {
         uint16_t count = latched ? pit_latch : pit_count();
         pit_read_high ^= 1;
@@ -269,9 +279,10 @@ void port_out(uint16_t port, uint8_t value)
     }
     case 0x20: return;
     case 0x21: pic_mask = value; return;
-    case 0x201: case 0x226: case 0x22c: return;
-    /* DMA channel 1 has no attached audio device. */
-    case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83: return;
+    case 0x201: return;
+    case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
+        device_write(port, value);
+        return;
     case 0x40:
         if (pit_high)
             timer = (timer & 255) | value << 8;

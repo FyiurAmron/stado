@@ -1,8 +1,10 @@
-/* ISA peripherals. */
+/* ISA peripherals. Guest memory and interrupt delivery stay on the CPU
+   thread; the audio backend only sees copies of completed DMA buffers. */
 #include "cpu.h"
 #include "backend.h"
 #include "devices.h"
 #include "host.h"
+#include <string.h>
 
 static struct {
     uint8_t reg, reload[2], control, flags;
@@ -55,12 +57,125 @@ static void opl_data(uint8_t value)
     }
 }
 
+/* 8237 channel 1: the address wraps inside the selected 64 KiB page. */
+static struct {
+    uint16_t address, count, base, reload;
+    uint8_t page, high, mode, masked;
+} dma;
+
+static struct {
+    uint8_t reset, command, need, param[2], reply[2], available;
+    uint8_t enabled, playing, paused, repeat, pending, asserted;
+    unsigned rate, block;
+} dsp = {.rate = 8000};
+
+static void play_dma(void)
+{
+    static uint8_t samples[65536];
+    if (dma.masked || !dsp.block)
+        return;
+    unsigned size = dma.count + 1u;
+    if (size > dsp.block)
+        size = dsp.block;
+    for (unsigned i = 0; i < size; ++i) {
+        unsigned addr = ((unsigned)dma.page << 16) | dma.address;
+        samples[i] = GetMemAbsB(addr);
+        dma.address += (dma.mode & 0x20) ? -1 : 1;
+    }
+    dma.count -= size;
+    if (dma.count == 0xffff && (dma.mode & 0x10)) {
+        dma.address = dma.base;
+        dma.count = dma.reload;
+    }
+    backend_pcm_control(0, !dsp.enabled);
+    backend_pcm(samples, size, dsp.rate);
+    dsp.playing = 1;
+    dsp.paused = 0;
+}
+
+int sound_irq(void)
+{
+    if (dsp.playing && !dsp.paused && backend_pcm_done()) {
+        dsp.playing = 0;
+        dsp.pending = 1;
+        if (dsp.repeat)
+            play_dma();
+    }
+    if (!dsp.pending || dsp.asserted)
+        return 0;
+    dsp.asserted = 1;
+    return 1;
+}
+
+static void dsp_write(uint8_t value)
+{
+    if (dsp.need) {
+        dsp.param[--dsp.need] = value;
+        if (dsp.need)
+            return;
+        switch (dsp.command) {
+        case 0x40: dsp.rate = 1000000 / (256 - value); break;
+        case 0x41: {
+            unsigned rate = (dsp.param[1] << 8) | value;
+            if (rate)
+                dsp.rate = rate;
+            break;
+        }
+        case 0x14: case 0x48:
+            dsp.block = 1u + dsp.param[1] + (value << 8);
+            if (dsp.command == 0x14) {
+                dsp.repeat = 0;
+                play_dma();
+            }
+            break;
+        case 0xe0:
+            dsp.reply[0] = ~value;
+            dsp.available = 1;
+            break;
+        }
+        return;
+    }
+    dsp.command = value;
+    switch (value) {
+    case 0x40: case 0xe0: dsp.need = 1; break;
+    case 0x14: case 0x41: case 0x48: dsp.need = 2; break;
+    case 0x1c: case 0x90: case 0x91:
+        dsp.repeat = value != 0x91;
+        play_dma();
+        break;
+    case 0xd0: case 0xd4:
+        dsp.paused = value == 0xd0;
+        backend_pcm_control(dsp.paused, !dsp.enabled);
+        break;
+    case 0xd1: case 0xd3:
+        dsp.enabled = value == 0xd1;
+        backend_pcm_control(dsp.paused, !dsp.enabled);
+        break;
+    case 0xd8:
+        dsp.reply[0] = dsp.enabled ? 0xff : 0;
+        dsp.available = 1;
+        break;
+    case 0xda: dsp.repeat = 0; break;
+    case 0xe1: /* DSP 2.01 */
+        dsp.reply[1] = 2;
+        dsp.reply[0] = 1;
+        dsp.available = 2;
+        break;
+    case 0xf2: dsp.pending = 1; break;
+    }
+}
+
 uint8_t device_read(uint16_t port)
 {
     if (!backend_audio())
         return 0xff;
     switch (port) {
-    case 0x388: return opl_status();
+    case 0x220: case 0x228: case 0x388: return opl_status();
+    case 0x22a: return dsp.available ? dsp.reply[--dsp.available] : 0xff;
+    case 0x22c: return 0; /* DSP ready to write */
+    case 0x22e:
+        dsp.pending = dsp.asserted = 0;
+        return dsp.available ? 0x80 : 0;
     default: return 0xff;
     }
 }
@@ -70,7 +185,37 @@ void device_write(uint16_t port, uint8_t value)
     if (!backend_audio())
         return;
     switch (port) {
-    case 0x388: opl.reg = value; break;
-    case 0x389: opl_data(value); break;
+    case 0x220: case 0x228: case 0x388: opl.reg = value; break;
+    case 0x221: case 0x229: case 0x389: opl_data(value); break;
+    case 0x226:
+        if (value & 1) {
+            backend_pcm(NULL, 0, 0);
+            memset(&dsp, 0, sizeof dsp);
+            dsp.rate = 8000;
+            dsp.reset = 1;
+        } else if (dsp.reset) {
+            dsp.reset = 0;
+            dsp.reply[0] = 0xaa;
+            dsp.available = 1;
+        }
+        break;
+    case 0x22c: dsp_write(value); break;
+    case 2: case 3: {
+        uint16_t *word = port == 2 ? &dma.address : &dma.count;
+        if (dma.high)
+            *word = (*word & 255) | value << 8;
+        else
+            *word = (*word & 0xff00) | value;
+        dma.high ^= 1;
+        if (port == 2)
+            dma.base = *word;
+        else
+            dma.reload = *word;
+        break;
+    }
+    case 0x83: dma.page = value; break;
+    case 0x0a: if ((value & 3) == 1) dma.masked = value & 4; break;
+    case 0x0b: if ((value & 3) == 1) dma.mode = value; break;
+    case 0x0c: dma.high = 0; break;
     }
 }

@@ -65,6 +65,51 @@ static void adlib(void)
     assert(SDL_GetAtomicInt(&quiet) >= 1024);
 }
 
+static void sound_blaster(void)
+{
+    port_out(0x226, 1);
+    port_out(0x226, 0);
+    assert(port_in(0x22e) == 0x80 && port_in(0x22a) == 0xaa);
+    assert(!port_in(0x22e) && !port_in(0x22c));
+    port_out(0x22c, 0xe1);
+    assert(port_in(0x22a) == 2 && port_in(0x22a) == 1);
+    /* Single-cycle playback straddles the DMA page boundary. */
+    for (unsigned i = 0; i < 256; ++i)
+        mem[0x30000 + ((i + 0xff80) & 0xffff)] = i;
+    port_out(0x0a, 5);
+    port_out(0x0c, 0);
+    port_out(0x0b, 0x49);
+    port_out(2, 0x80);
+    port_out(2, 0xff);
+    port_out(0x83, 3);
+    port_out(3, 255);
+    port_out(3, 0);
+    port_out(0x0a, 1);
+    port_out(0x22c, 0xd1);
+    port_out(0x22c, 0x40);
+    port_out(0x22c, 131); /* 8000 Hz */
+    port_out(0x22c, 0x14);
+    port_out(0x22c, 255);
+    port_out(0x22c, 0);
+    Uint64 deadline = SDL_GetTicks() + 2000;
+    while (!backend_pcm_done() && SDL_GetTicks() < deadline)
+        SDL_Delay(1);
+    assert(backend_pcm_done());
+    SetMemAbsW(60, 123);
+    SetMemAbsW(62, TPC_LOAD);
+    port_out(0x21, 0x80);
+    assert(!service_irq());
+    port_out(0x21, 0);
+    assert(service_irq() && ip == 123 && sregs[CS] == TPC_LOAD);
+    assert(!service_irq());
+    port_in(0x22e);
+    ip = PopWord();
+    sregs[CS] = PopWord();
+    do_popf();
+    SetMemAbsW(60, 15);
+    SetMemAbsW(62, 0);
+}
+
 static int key(int peek)
 {
     wregs[AX] = peek << 8;
@@ -121,6 +166,7 @@ void tpc_run(void)
     assert(SDL_WasInit(SDL_INIT_AUDIO));
     port_out(0x61, 0);
     adlib();
-    puts("SDL3 display, keyboard, speaker and AdLib passed");
+    sound_blaster();
+    puts("SDL3 display, keyboard, speaker, AdLib and Sound Blaster passed");
     exit(0);
 }

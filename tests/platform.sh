@@ -37,6 +37,9 @@ backend_frame
 backend_init
 backend_key
 backend_opl
+backend_pcm
+backend_pcm_control
+backend_pcm_done
 backend_scan
 backend_tone
 EOF

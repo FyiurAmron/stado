@@ -5,5 +5,6 @@
 
 uint8_t device_read(uint16_t port);
 void device_write(uint16_t port, uint8_t value);
+int sound_irq(void);
 
 #endif

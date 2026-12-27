@@ -14,8 +14,12 @@ int backend_key(int peek);
 void backend_frame(const uint8_t *pixels, const uint32_t *palette);
 int backend_scan(void);
 
-/* Optional devices. Only the guest thread calls in. */
+/* Optional devices. PCM bytes are unsigned mono and must be copied before
+   returning. A zero length stops playback. Only the guest thread calls in. */
 int backend_audio(void);
 void backend_opl(uint8_t reg, uint8_t value);
+void backend_pcm(const uint8_t *data, unsigned length, unsigned rate);
+int backend_pcm_done(void);
+void backend_pcm_control(int paused, int muted);
 
 #endif

@@ -22,8 +22,8 @@ while [[ ${1:-} == --* ]]; do
         esac
         devices=false
         if [[ $backend == sdl3 ]]; then devices=true; fi
-        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"adlib":%s}\n' \
-            "$target" "$backend" "$video" "$sound" "$devices" "$devices"
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s}\n' \
+            "$target" "$backend" "$video" "$sound" "$devices" "$devices" "$devices"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage
