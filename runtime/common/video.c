@@ -8,7 +8,7 @@ static int terminal, next_cell = -1;
 static uint8_t crtc, speaker, retrace, pic_mask;
 static uint16_t divisor;
 static uint16_t pit_latch;
-static int pit_high;
+static int pit_high, pit_read_high, latched;
 static uint16_t timer;
 static uint8_t scan, dac, component;
 static uint32_t palette[256];
@@ -208,6 +208,16 @@ int video_service(uint8_t ah)
     return 1;
 }
 
+static uint16_t pit_count(void)
+{
+    struct timespec now;
+    if (host_clock(&now))
+        tpc_trap("PIT clock unavailable", (sregs[CS] - TPC_LOAD) * 16u + ip);
+    uint64_t ticks = now.tv_sec * 1193182ULL + now.tv_nsec * 1193182ULL / 1000000000;
+    unsigned period = timer ? timer : 65536;
+    return period - ticks % period;
+}
+
 uint8_t port_in(uint16_t port)
 {
     switch (port) {
@@ -220,9 +230,13 @@ uint8_t port_in(uint16_t port)
     }
     /* Open bus: no joystick, AdLib or Sound Blaster. */
     case 0x201: case 0x388: case 0x22a: case 0x22c: case 0x22e: return 0xff;
-    case 0x40:
-        pit_high = !pit_high;
-        return pit_high ? pit_latch : pit_latch >> 8;
+    case 0x40: {
+        uint16_t count = latched ? pit_latch : pit_count();
+        pit_read_high ^= 1;
+        if (!pit_read_high)
+            latched = 0;
+        return pit_read_high ? count : count >> 8;
+    }
     case 0x61: return speaker;
     case 0x3da: return retrace ^= 9; /* alternating display-enable/retrace phases */
     default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
@@ -266,16 +280,14 @@ void port_out(uint16_t port, uint8_t value)
         speaker = value;
         return;
     case 0x43:
-        if (value == 0x36) {
-            pit_high = 0;
+        if (value == 0x36 || value == 0x34) {
+            pit_high = pit_read_high = latched = 0;
             return;
         }
         if (value == 0) {
-            struct timespec now;
-            if (host_clock(&now))
-                tpc_trap("PIT clock unavailable", (sregs[CS] - TPC_LOAD) * 16u + ip);
-            pit_latch = -(now.tv_sec * 1193182ULL + now.tv_nsec * 1193182ULL / 1000000000);
-            pit_high = 0;
+            pit_latch = pit_count();
+            latched = 1;
+            pit_read_high = 0;
             return;
         }
         high = 0;
