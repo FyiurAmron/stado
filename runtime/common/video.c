@@ -231,7 +231,7 @@ static int device_port(uint16_t port)
         case 6: case 10: case 12: case 14: return 1;
         }
     }
-    return (port >= 0x220 && port <= 0x22f) ||
+    return (port >= 0x220 && port <= 0x22f) || port == 0x201 ||
            port == 0x388 || port == 0x389;
 }
 
@@ -247,7 +247,6 @@ uint8_t port_in(uint16_t port)
         if (++component == 3) { component = 0; ++dac; }
         return v >> 2;
     }
-    case 0x201: return 0xff; /* open bus: no joystick */
     case 0x40: {
         uint16_t count = latched ? pit_latch : pit_count();
         pit_read_high ^= 1;
@@ -279,7 +278,6 @@ void port_out(uint16_t port, uint8_t value)
     }
     case 0x20: return;
     case 0x21: pic_mask = value; return;
-    case 0x201: return;
     case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
         device_write(port, value);
         return;

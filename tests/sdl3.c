@@ -110,6 +110,33 @@ static void sound_blaster(void)
     SetMemAbsW(62, 0);
 }
 
+static void joystick(void)
+{
+    assert(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.naxes = 2;
+    desc.nbuttons = 4;
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    assert(id);
+    SDL_Joystick *js = SDL_OpenJoystick(id);
+    assert(js && SDL_SetJoystickVirtualAxis(js, 0, INT16_MIN));
+    assert(SDL_SetJoystickVirtualAxis(js, 1, INT16_MAX));
+    assert(SDL_SetJoystickVirtualButton(js, 0, true));
+    port_out(0x201, 0);
+    assert((port_in(0x201) & 0x33) == 0x23);
+    for (int i = 0; i < 64; ++i)
+        port_in(0x201);
+    assert((port_in(0x201) & 3) == 2);
+    for (int i = 0; i < 512; ++i)
+        port_in(0x201);
+    assert(!(port_in(0x201) & 3));
+    SDL_CloseJoystick(js);
+    assert(SDL_DetachVirtualJoystick(id));
+    port_out(0x201, 0);
+    assert(port_in(0x201) == 0xff);
+}
+
 static int key(int peek)
 {
     wregs[AX] = peek << 8;
@@ -167,6 +194,7 @@ void tpc_run(void)
     port_out(0x61, 0);
     adlib();
     sound_blaster();
-    puts("SDL3 display, keyboard, speaker, AdLib and Sound Blaster passed");
+    joystick();
+    puts("SDL3 display, keyboard, speaker, AdLib, Sound Blaster and joystick passed");
     exit(0);
 }

@@ -21,5 +21,6 @@ void backend_opl(uint8_t reg, uint8_t value);
 void backend_pcm(const uint8_t *data, unsigned length, unsigned rate);
 int backend_pcm_done(void);
 void backend_pcm_control(int paused, int muted);
+int backend_joystick(int16_t axes[2], uint8_t *buttons);
 
 #endif

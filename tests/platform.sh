@@ -35,6 +35,7 @@ backend_cell
 backend_cursor
 backend_frame
 backend_init
+backend_joystick
 backend_key
 backend_opl
 backend_pcm

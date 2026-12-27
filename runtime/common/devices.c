@@ -165,8 +165,35 @@ static void dsp_write(uint8_t value)
     }
 }
 
+/* A game-port strobe charges both axis capacitors. Model the discharge in
+   ISA reads so calibration loops remain independent of native CPU speed. */
+static unsigned charge[2];
+static uint8_t switches = 0xff;
+
+static void strobe(void)
+{
+    int16_t axes[2];
+    uint8_t buttons;
+    if (!backend_joystick(axes, &buttons)) {
+        switches = 0xff;
+        return;
+    }
+    switches = 0xfc & ~(buttons << 4);
+    for (unsigned i = 0; i < 2; ++i)
+        charge[i] = 24 + ((int)axes[i] + 32768) / 128;
+}
+
 uint8_t device_read(uint16_t port)
 {
+    if (port == 0x201) {
+        uint8_t value = switches;
+        for (unsigned i = 0; i < 2; ++i)
+            if (charge[i]) {
+                --charge[i];
+                value |= 1 << i;
+            }
+        return value;
+    }
     if (!backend_audio())
         return 0xff;
     switch (port) {
@@ -182,6 +209,10 @@ uint8_t device_read(uint16_t port)
 
 void device_write(uint16_t port, uint8_t value)
 {
+    if (port == 0x201) {
+        strobe();
+        return;
+    }
     if (!backend_audio())
         return;
     switch (port) {

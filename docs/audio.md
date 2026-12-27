@@ -1,4 +1,4 @@
-# Audio
+# Audio and joystick
 
 Use `--backend sdl3` on Linux or Windows. With redirected stdout, set
 `STADO_SDL_WINDOW=1` to enable interactive devices. The SDL audio stream
@@ -9,6 +9,7 @@ opens on first use. If opening it fails, the sound cards appear absent.
 | --- | --- |
 | Sound Blaster | `220h`, IRQ 7, DMA 1, unsigned 8-bit mono PCM |
 | AdLib | `388h/389h`, OPL2, nine two-operator channels |
+| Joystick | `201h`, X/Y, four active-low buttons |
 
 The SDL mixer combines PCM, FM and the PC speaker at 48 kHz. Sound Blaster
 support covers DSP reset, time constant, sample rate, single-cycle and
@@ -26,6 +27,11 @@ The SDL3 archive includes the unmodified Nuked sources as a separate
 [LGPL-2.1-or-later](../runtime/backend/sdl3/nuked/LICENSE). When distributing
 statically linked runners, include the license, library source and materials
 needed to relink with a modified library (see LGPL §6). `raw` omits Nuked.
+
+The first SDL joystick with two axes supplies X/Y. Its first hat overrides
+the corresponding axes, and buttons 0–3 map to DOS buttons 1–4. Port writes
+sample the joystick; axis discharge is measured in port reads. Calibrate
+inside the DOS program. Disconnecting the device leaves the port high.
 
 ## Native output options for `raw` (design only)
 

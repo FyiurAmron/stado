@@ -13,6 +13,7 @@ static SDL_Renderer *renderer;
 static SDL_Texture *screen;
 static SDL_AudioStream *audio;
 static SDL_AtomicInt frequency;
+static SDL_Joystick *stick;
 static opl3_chip fm;
 static bool fm_active;
 static struct {
@@ -38,6 +39,8 @@ static void shutdown_sdl(void)
         SDL_DestroyTexture(screen);
     if (audio)
         SDL_DestroyAudioStream(audio);
+    if (stick)
+        SDL_CloseJoystick(stick);
     if (renderer)
         SDL_DestroyRenderer(renderer);
     if (window)
@@ -319,6 +322,49 @@ int backend_key(int peek)
             }
         }
     }
+}
+
+int backend_joystick(int16_t axes[2], uint8_t *buttons)
+{
+    if (!interactive)
+        return 0;
+    open_window();
+    if (!SDL_WasInit(SDL_INIT_JOYSTICK) && !SDL_InitSubSystem(SDL_INIT_JOYSTICK))
+        return 0;
+    SDL_UpdateJoysticks();
+    if (stick && !SDL_JoystickConnected(stick)) {
+        SDL_CloseJoystick(stick);
+        stick = NULL;
+    }
+    if (!stick) {
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+        for (int i = 0; i < count && !stick; ++i) {
+            stick = SDL_OpenJoystick(ids[i]);
+            if (stick && SDL_GetNumJoystickAxes(stick) < 2) {
+                SDL_CloseJoystick(stick);
+                stick = NULL;
+            }
+        }
+        SDL_free(ids);
+        if (!stick)
+            return 0;
+    }
+    axes[0] = SDL_GetJoystickAxis(stick, 0);
+    axes[1] = SDL_GetJoystickAxis(stick, 1);
+    if (SDL_GetNumJoystickHats(stick)) {
+        Uint8 hat = SDL_GetJoystickHat(stick, 0);
+        if (hat & SDL_HAT_LEFT) axes[0] = INT16_MIN;
+        if (hat & SDL_HAT_RIGHT) axes[0] = INT16_MAX;
+        if (hat & SDL_HAT_UP) axes[1] = INT16_MIN;
+        if (hat & SDL_HAT_DOWN) axes[1] = INT16_MAX;
+    }
+    *buttons = 0;
+    int count = SDL_GetNumJoystickButtons(stick);
+    for (int i = 0; i < 4 && i < count; ++i)
+        if (SDL_GetJoystickButton(stick, i))
+            *buttons |= 1 << i;
+    return 1;
 }
 
 static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, int total)

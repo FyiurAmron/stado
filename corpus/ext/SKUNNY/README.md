@@ -23,5 +23,5 @@ Keep that directory to retain settings.
 Press Space through the intro, Enter to start, and use the arrow keys to
 move. Escape followed by Y returns to the menu. VGA mode 13h requires SDL3.
 In Game Setup, select Music for AdLib and Sound Blaster Effects for digital
-audio (`220h`, IRQ 7, DMA 1). Joystick hardware is unavailable.
-See [audio support](../../../docs/audio.md) for limitations.
+audio (`220h`, IRQ 7, DMA 1). Select Joystick and calibrate it before play.
+See [audio and joystick support](../../../docs/audio.md) for limitations.
