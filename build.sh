@@ -5,13 +5,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 target=linux
 backend=raw
-companion=
+joined=()
 usage() {
-    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] [--companion OTHER.EXE] {PROGRAM.EXE OUTPUT | --capabilities}" >&2
+    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] [--join OTHER.EXE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
+    echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
     exit 2
 }
 while [[ ${1:-} == --* ]]; do
-    if [[ $1 == --capabilities && $# == 1 ]]; then
+    if [[ $1 == --capabilities && $# == 1 && ${#joined[@]} == 0 ]]; then
         # Report compiled features; device availability is host-dependent.
         case "$target:$backend" in
             linux:raw) video=ansi; sound=console-or-bell ;;
@@ -29,7 +30,9 @@ while [[ ${1:-} == --* ]]; do
     case $1 in
         --target) target=$2 ;;
         --backend) backend=$2 ;;
-        --companion) companion=$(realpath -- "$2") ;;
+        --join)
+            path=$(realpath -- "$2")
+            joined+=("$path") ;;
         *) usage ;;
     esac
     shift 2
@@ -43,17 +46,21 @@ fi
 
 exe="$(realpath -- "$1")"
 out="$(realpath -m -- "$2")"
-if [[ -n $companion ]]; then
-    primary=${exe##*/}
-    secondary=${companion##*/}
-    for name in "$primary" "$secondary"; do
-        [[ ${name^^} =~ ^[A-Z0-9_]{1,8}\.EXE$ ]] || usage
-    done
-    [[ ${primary^^} != "${secondary^^}" && -f $companion && ! $out -ef $companion &&
-       $companion != "$out.gen/"* ]] || usage
-    flags+=("-DSTADO_PRIMARY=\"${primary^^}\"" "-DSTADO_COMPANION=\"${secondary^^}\"")
-fi
-if [[ -d $out || $out -ef $exe || -L $2 || -L $out.gen || $exe == "$out.gen/"* ]]; then
+options=()
+for path in "${joined[@]}"; do
+    if [[ ! -f $path || ! -r $path ]]; then
+        echo "Missing joined executable: $path" >&2
+        exit 1
+    fi
+    options+=(--join "$path")
+done
+for path in "$exe" "${joined[@]}"; do
+    if [[ $out -ef $path || $path == "$out.gen/"* ]]; then
+        echo "Output would replace an input: $path" >&2
+        exit 2
+    fi
+done
+if [[ -d $out || -L $2 || -L $out.gen ]]; then
     echo "Choose a separate output file" >&2
     exit 2
 fi
@@ -78,11 +85,7 @@ void block(void) { __attribute__((musttail)) return next(); }
 C
 
 cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
-    --bin stado -- "$exe" "$work/gen"
-if [[ -n $companion ]]; then
-    cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
-        --bin stado -- "$companion" "$work/gen/companion"
-fi
+    --bin stado -- "${options[@]}" "$exe" "$work/gen"
 
 # Each generated chunk gets its own compiler process. Keep only one active
 # and avoid whole-program optimization across thousands of block functions.
@@ -92,22 +95,21 @@ fi
     if [[ $limit == unlimited || $limit -gt 1048576 ]]; then
         ulimit -Sv 1048576
     fi
-    build_runtime
     extra=()
-    if [[ -n $companion ]]; then
-        # Give the second image its own block symbols and dispatch table.
-        mkdir secondary
-        (
-            cd secondary
-            awk '/^extern void b_/ {sub(/\(.*/, "", $3); print "#define", $3, "other_" $3}' \
-                ../gen/companion/blocks_dispatch.c > symbols.h
-            for sym in run dispatch dir image image_size cs ip ss sp; do
-                echo "#define tpc_$sym other_$sym" >> symbols.h
-            done
-            "$cc" "${flags[@]}" -include symbols.h -c ../gen/companion/*.c
-        )
-        extra=(secondary/*.o)
+    if ((${#joined[@]})); then
+        flags+=(-DSTADO_JOIN)
+        extra=(registry.o)
     fi
+    build_runtime
+    for ((i=1; i<=${#joined[@]}; ++i)); do
+        mkdir "obj_$i"
+        (
+            cd "obj_$i"
+            dir="../gen/joined_$i"
+            "$cc" "${flags[@]}" -include "$dir/symbols.h" -c "$dir"/*.c
+        )
+        extra+=("obj_$i"/*.o)
+    done
     "$cc" "${flags[@]}" -c gen/*.c
     "$cc" -o "$runner" blocks*.o image.o "${extra[@]}" -Wl,--whole-archive \
         libstado-common.a "libstado-$backend.a" -Wl,--no-whole-archive "${libs[@]}"

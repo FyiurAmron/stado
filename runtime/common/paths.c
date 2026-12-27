@@ -16,6 +16,9 @@
 #include <unistd.h>
 #include "cpu.h"
 #include "host.h"
+#ifdef STADO_JOIN
+#include "linked.h"
+#endif
 
 enum { DOS_PATH = 128, DOS_CWD = 64 };
 static char cwd[2][DOS_CWD];
@@ -167,12 +170,42 @@ static int resolve(char *out, size_t cap, const char *path, bool create)
     return host_resolve(out, cap, base, path, create);
 }
 
+#ifdef STADO_JOIN
+/* Linked names live at C:\ and use the same path rules as DOS files. */
+static const struct dos_image *linked_image(const char *path)
+{
+    for (size_t i = 0; i < dos_image_count; ++i)
+        if (!strcmp(path, dos_images[i].path))
+            return &dos_images[i];
+    return NULL;
+}
+
+const struct dos_image *dos_find_image(const char *guest)
+{
+    char path[DOS_PATH];
+    if (!*guest || separator(guest[strlen(guest) - 1]) || canonical(path, guest, false))
+        return NULL;
+    return linked_image(path);
+}
+
+static struct stat linked_stat(const struct dos_image *image)
+{
+    return (struct stat){.st_mode = S_IFREG | 0444, .st_size = image->file_size};
+}
+#endif
+
 int dos_path(char *out, size_t cap, const char *guest, int create)
 {
     char path[DOS_PATH];
     if (!*guest)
         return 2;
     int error = canonical(path, guest, false);
+#ifdef STADO_JOIN
+    /* A relocated image is not a readable MZ file. Never let a create,
+       rename or open reach a host file shadowed by a registry entry. */
+    if (!error && linked_image(path))
+        return 5;
+#endif
     return error ? error : resolve(out, cap, path, create != 0);
 }
 
@@ -197,16 +230,6 @@ static unsigned attributes(const struct stat *st)
 {
     return (S_ISDIR(st->st_mode) ? 0x10 : 0x20) | !(st->st_mode & 0222);
 }
-
-#ifdef STADO_COMPANION
-/* Borland checks for the executable before invoking its loader. Expose
-   linked names to exact DOS lookups, without creating or opening files. */
-static bool linked_image(const char *path)
-{
-    return !strcmp(path, "C:\\" STADO_PRIMARY) ||
-           !strcmp(path, "C:\\" STADO_COMPANION);
-}
-#endif
 
 static void write_result(uint32_t dta, const char *name, const struct stat *st)
 {
@@ -264,14 +287,15 @@ static int find_file(const char *pattern)
         if (!strpbrk(slash + 1, "*?")) {
             char file[PATH_MAX];
             struct stat st;
-            error = resolve(file, sizeof(file), q->directory, false);
-#ifdef STADO_COMPANION
-            if (error == 2 && linked_image(q->directory)) {
-                struct stat linked = {.st_mode = S_IFREG | 0444};
-                write_result(dta, slash + 1, &linked);
+#ifdef STADO_JOIN
+            const struct dos_image *image = linked_image(q->directory);
+            if (image) {
+                st = linked_stat(image);
+                write_result(dta, slash + 1, &st);
                 return 0;
             }
 #endif
+            error = resolve(file, sizeof(file), q->directory, false);
             if (error)
                 return error;
             if (host_stat(file, &st) || !supported(&st) ||
@@ -294,6 +318,18 @@ static int find_file(const char *pattern)
     }
     char best[13] = "";
     struct stat result = {0};
+#ifdef STADO_JOIN
+    if (!strcmp(q->directory, "C:\\")) {
+        for (size_t i = 0; i < dos_image_count; ++i) {
+            const char *name = dos_images[i].path + 3;
+            if (matches(q->mask, name) && strcmp(name, q->last) > 0 &&
+                (!*best || strcmp(name, best) < 0)) {
+                strcpy(best, name);
+                result = linked_stat(&dos_images[i]);
+            }
+        }
+    }
+#endif
     for (struct dirent *e; (e = readdir(dir));) {
         char name[13];
         if (!short_name(name, e->d_name, strlen(e->d_name), false) ||
@@ -337,13 +373,15 @@ static int path_operation(uint8_t ah)
     bool mutation = ah != 0x3b && !(ah == 0x43 && al == 0);
     if (mutation && (path[0] == 'D' || !path[3]))
         return 5;
-    error = resolve(host, sizeof(host), path, ah == 0x39);
-#ifdef STADO_COMPANION
-    if (error == 2 && ah == 0x43 && al == 0 && linked_image(path)) {
+#ifdef STADO_JOIN
+    if (linked_image(path)) {
+        if (ah != 0x43 || al)
+            return 5;
         wregs[CX] = 0x21; /* read-only, archive */
         return 0;
     }
 #endif
+    error = resolve(host, sizeof(host), path, ah == 0x39);
     if (error)
         return error == 2 && (ah == 0x3a || ah == 0x3b) ? 3 : error;
     struct stat st;

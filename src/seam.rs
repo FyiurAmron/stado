@@ -454,26 +454,17 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
                 plan.seams.insert(at, format!("dos_interrupt({n});"));
             }
         }
-        if at >= 165
-            && i.bytes == [0xff, 0x56, 4]
-            && d[..at].ends_with(&[
-                0xff, 0x76, 0xfa, 0xff, 0x76, 0xf8, 0xff, 0x76, 0xfe, 0xff, 0x76, 0xfc, 0xff, 0x76,
-                8, 0xff, 0x76, 6,
-            ])
-        {
-            let hooks = plan
-                .code
-                .values()
-                .filter(|j| j.targets.contains(&(at - 165)))
-                .filter_map(|j| match &d[..j.at] {
-                    [.., 0xb8, a, b, 0x50] => Some(u16::from_le_bytes([*a, *b]) as usize),
-                    _ => None,
-                })
-                .collect();
-            if crate::indirect::overlay(d, &hooks) {
-                plan.seams.insert(at, "dos_overlay();".into());
-            }
-        }
+    }
+    // Borland passes far pointers to the filename and DOS command tail.
+    for at in crate::indirect::overlays(image, plan) {
+        plan.seams.insert(
+            at,
+            concat!(
+                "dos_overlay(cpu_address(GetMemW(SS, wregs[SP]+2), GetMemW(SS, wregs[SP])), ",
+                "cpu_address(GetMemW(SS, wregs[SP]+6), GetMemW(SS, wregs[SP]+4)));"
+            )
+            .into(),
+        );
     }
     for site in sites(image, plan)? {
         let body = match site.service {

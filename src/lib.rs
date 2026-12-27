@@ -14,6 +14,7 @@ pub mod discover;
 pub mod emit;
 mod image;
 pub mod indirect;
+mod linked;
 pub mod lower;
 pub mod model;
 mod mz;
@@ -24,12 +25,17 @@ pub mod verify;
 mod x86;
 
 pub use image::{Image, Insn, Op};
+pub use linked::generate_linked;
 pub use model::*;
 pub use x86::{Opcode, Prefixes, Reg, Repeat, Size};
 
 /// Keep instruction discovery in the original address space. The native
 /// process receives only the relocated bytes for guest data accesses.
 pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
+    generate_one(exe, out, "").map(|_| ())
+}
+
+fn generate_one(exe: &Path, out: &Path, prefix: &str) -> Result<linked::Metadata, String> {
     let exe = exe
         .canonicalize()
         .map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -47,7 +53,7 @@ pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
     let source = image_source(&image, &loaded, ss, sp, dir);
     let (manifest, traps) = manifest(&image, &plan)?;
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    emit::emit(&image, &plan, out)?;
+    emit::emit_named(&image, &plan, out, prefix)?;
     for (name, contents) in [("image.c", source), ("manifest.tsv", manifest)] {
         let path = out.join(name);
         fs::write(&path, contents).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -60,7 +66,14 @@ pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
         plan.seams.len(),
         traps
     );
-    Ok(())
+    Ok(linked::Metadata {
+        file_size: data.len(),
+        size: loaded.len(),
+        cs: image.cs.wrapping_add(LOAD),
+        ip: image.ip,
+        ss: ss.wrapping_add(LOAD),
+        sp,
+    })
 }
 
 fn image_source(image: &Image, loaded: &[u8], ss: u16, sp: u16, dir: &Path) -> String {
@@ -157,7 +170,9 @@ mod tests {
             verify::verify(&image, &plan).unwrap();
             assert_eq!(plan.irq, irq);
             assert_eq!(
-                plan.seams.values().any(|body| body == "dos_overlay();"),
+                plan.seams
+                    .values()
+                    .any(|body| body.starts_with("dos_overlay(")),
                 irq
             );
         }

@@ -5,6 +5,14 @@
 #include <string.h>
 
 #include "cpu.h"
+#ifdef STADO_JOIN
+#include "linked.h"
+#include <setjmp.h>
+
+static jmp_buf restart;
+static char command_tail[127];
+static const struct dos_image *current = dos_images;
+#endif
 
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[4], ip;
@@ -73,10 +81,18 @@ static void init_psp(int argc, char **argv)
 {
     /* Double NUL, number of extra strings (word), then the executable path.
        The compiler finds its own library on D: while sources live on C:. */
+#ifdef STADO_JOIN
+    static const char env[] = "PATH=C:\\\0\0\1\0";
+    _Static_assert(sizeof env + 15 <= (TPC_PSP - 1 - ENV_SEG) * 16, "DOS image path");
+#else
     static const char env[] = "PATH=C:\\\0\0\1\0D:\\TPC.EXE";
+#endif
     _Static_assert(sizeof env <= (TPC_PSP - 1 - ENV_SEG) * 16, "environment size");
     allocation(ENV_SEG, TPC_PSP - 1);
     memcpy(mem + ENV_SEG * 16, env, sizeof env);
+#ifdef STADO_JOIN
+    strcpy((char *)mem + ENV_SEG * 16 + sizeof env - 1, current->path);
+#endif
     allocation(TPC_PSP, DOS_TOP);
     uint8_t *psp = mem + PSP_BASE;
     SetMemAbsW(PSP_BASE, 0x20cd); /* INT 20h */
@@ -110,47 +126,35 @@ static void init_psp(int argc, char **argv)
     tail[len] = '\r';
 }
 
-#ifdef STADO_COMPANION
-#include <setjmp.h>
-#include <strings.h>
-extern const uint8_t other_image[];
-extern const size_t other_image_size;
-extern const uint16_t other_cs, other_ip, other_ss, other_sp;
-extern void other_run(void);
-static jmp_buf restart;
-static char tail[127];
-static int secondary;
-#endif
-
-/* The Borland exec loader receives two far pointers, to the filename and
-   the length-prefixed command tail. Only statically linked images can run. */
-void dos_overlay(void)
+/* Physical addresses of an ASCIIZ filename and a DOS command tail.
+   Resolve and copy both before discarding the calling image. */
+void dos_overlay(uint32_t name, uint32_t args)
 {
-#ifdef STADO_COMPANION
-    unsigned sp = wregs[SP];
-    unsigned name = cpu_address(GetMemW(SS, sp + 2), GetMemW(SS, sp));
-    unsigned args = cpu_address(GetMemW(SS, sp + 6), GetMemW(SS, sp + 4));
+#ifdef STADO_JOIN
     char file[128];
-    char *base = file;
     for (unsigned i = 0; i < sizeof file; ++i) {
-        file[i] = GetMemAbsB(name+i);
-        if (file[i] == ':' || file[i] == '\\' || file[i] == '/')
-            base = file+i+1;
+        file[i] = GetMemAbsB(name + i);
         if (file[i])
             continue;
-        if (strcasecmp(base, STADO_PRIMARY) && strcasecmp(base, STADO_COMPANION))
-            break;
+        const struct dos_image *next = dos_find_image(file);
         unsigned len = GetMemAbsB(args);
-        if (len >= sizeof tail)
+        if (!next || len >= sizeof command_tail)
             break;
-        for (unsigned j = 0; j < len; ++j)
-            tail[j] = GetMemAbsB(args+j+1);
-        tail[len] = 0;
-        secondary = !strcasecmp(base, STADO_COMPANION);
+        for (unsigned j = 0; j < len; ++j) {
+            command_tail[j] = GetMemAbsB(args + j + 1);
+            if (!command_tail[j]) {
+                wregs[AX] = 0xffff;
+                return;
+            }
+        }
+        command_tail[len] = 0;
+        current = next;
         longjmp(restart, 1);
     }
 #else
-    fputs("stado: DOS program replacement requires --companion\n", stderr);
+    (void)name;
+    (void)args;
+    fputs("stado: DOS program replacement requires --join\n", stderr);
 #endif
     wregs[AX] = 0xffff;
 }
@@ -193,11 +197,23 @@ static void load(int argc, char **argv, const uint8_t *image, size_t size,
     init_psp(argc, argv);
 }
 
+#ifdef STADO_JOIN
+static void load_current(int argc, char **argv)
+{
+    load(argc, argv, current->bytes, current->size, current->cs, current->ss,
+         current->ip, current->sp);
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifndef STADO_JOIN
     load(argc, argv, tpc_image, tpc_image_size, tpc_cs, tpc_ss, tpc_ip, tpc_sp);
     dos_init(argc, argv);
-#ifdef STADO_COMPANION
+    tpc_run();
+#else
+    load_current(argc, argv);
+    dos_init(argc, argv);
     if (setjmp(restart)) {
         /* Preserve the BIOS data area, video RAM, palette and open handles. */
         memset(mem + ENV_SEG * 16, 0, (DOS_TOP - ENV_SEG) * 16);
@@ -206,15 +222,10 @@ int main(int argc, char **argv)
         CF = PF = AF = ZF = SF = TF = DF = OF = 0;
         dta_seg = TPC_PSP;
         dta_off = 0x80;
-        char *args[] = {NULL, tail, NULL};
-        if (secondary) {
-            load(2, args, other_image, other_image_size, other_cs, other_ss, other_ip, other_sp);
-            other_run();
-            tpc_trap("companion returned without DOS termination", 0);
-        }
-        load(2, args, tpc_image, tpc_image_size, tpc_cs, tpc_ss, tpc_ip, tpc_sp);
+        char *args[] = {NULL, command_tail, NULL};
+        load_current(2, args);
     }
+    current->run();
 #endif
-    tpc_run();
     tpc_trap("compiler returned without DOS termination", 0);
 }

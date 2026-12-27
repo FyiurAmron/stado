@@ -53,8 +53,10 @@ for fixture in "${fixtures[@]}"; do
     [[ $(<ORIGINAL) == original ]]
 done
 
-# Override only the archive members compiled with linked image names.
-"$cc" "${flags[@]}" '-DSTADO_PRIMARY="FIRST.EXE"' '-DSTADO_COMPANION="SECOND.EXE"' \
-    "$here/tests/companion.c" "$runtime/common/loader.c" "$runtime/common/paths.c" \
+# Override only the archive members that use the experimental image registry.
+"$cc" "${flags[@]}" -DSTADO_JOIN \
+    "$here/tests/join.c" "$runtime/common/loader.c" "$runtime/common/paths.c" \
     libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
+echo shadowed > J2.EXE
 "${launcher[@]}" "./$runner"
+[[ $(<J2.EXE) == shadowed ]]

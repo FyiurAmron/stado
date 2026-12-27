@@ -554,11 +554,12 @@ fn borland_dgroup(image: &Image) -> Option<usize> {
     Some(word(d, 1)? * 16)
 }
 
-fn borland(image: &Image, code: &Code, tables: &Edges) -> Edges {
+fn borland(image: &Image, code: &Code, tables: &Edges) -> (Edges, Set) {
     let d = &image.code;
     let mut edges = Edges::new();
+    let mut overlays = Set::new();
     let Some(ds) = borland_dgroup(image) else {
-        return edges;
+        return (edges, overlays);
     };
     let mut hooks = BTreeMap::<usize, Set>::new();
     let mut args = BTreeMap::<usize, Set>::new();
@@ -711,13 +712,31 @@ fn borland(image: &Image, code: &Code, tables: &Edges) -> Edges {
             _ => {}
         }
     }
-    edges.retain(|_, set| !overlay(d, set));
-    edges
+    // Use the callback discovered through the caller's control flow. The
+    // distance between the wrapper entry and CALL [BP+4] varies by CRT.
+    edges.retain(|&at, set| {
+        if code[&at].bytes == [0xff, 0x56, 4]
+            && d[..at].ends_with(&[
+                0xff, 0x76, 0xfa, 0xff, 0x76, 0xf8, 0xff, 0x76, 0xfe, 0xff, 0x76, 0xfc, 0xff, 0x76,
+                8, 0xff, 0x76, 6,
+            ])
+            && overlay(d, set)
+        {
+            overlays.insert(at);
+            return false;
+        }
+        true
+    });
+    (edges, overlays)
+}
+
+pub(crate) fn overlays(image: &Image, plan: &crate::Plan) -> Set {
+    borland(image, &plan.code, &plan.indirect).1
 }
 
 // Borland's exec loader copies itself to the environment block and replaces
 // the whole DOS process. Intercept the caller before it destroys the image.
-pub(crate) fn overlay(d: &[u8], set: &Set) -> bool {
+fn overlay(d: &[u8], set: &Set) -> bool {
     let Some(&entry) = set.first() else {
         return false;
     };
@@ -992,7 +1011,7 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
             result.entry(site).or_default().extend(out);
         }
     }
-    for (site, targets) in borland(image, code, &result) {
+    for (site, targets) in borland(image, code, &result).0 {
         result.entry(site).or_default().extend(targets);
     }
     result

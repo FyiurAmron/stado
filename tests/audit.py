@@ -310,7 +310,9 @@ def check_seam(site, raw, mnemonic, kind, code, starts):
     if mnemonic in ("call", "lcall"):
         action = code.strip().splitlines()[0]
         if raw == bytes.fromhex("ff 56 04"):
-            require(action == "{ dos_overlay(); }", "invalid exec seam")
+            require(action == "{ dos_overlay(cpu_address(GetMemW(SS, wregs[SP]+2), GetMemW(SS, wregs[SP])), "
+                    "cpu_address(GetMemW(SS, wregs[SP]+6), GetMemW(SS, wregs[SP]+4))); }",
+                    "invalid exec seam")
         elif raw == bytes.fromhex("ff 5e fc"):
             require(re.fullmatch(r"\{ dos_interrupt\(\d{1,3}\); \}", action),
                     "invalid stack interrupt seam")

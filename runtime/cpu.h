@@ -35,7 +35,7 @@ void tpc_run(void);
 _Noreturn void tpc_trap(const char *reason, uint32_t site);
 void dos_init(int argc, char **argv);
 void dos_interrupt(uint8_t n);
-void dos_overlay(void);
+void dos_overlay(uint32_t name, uint32_t args);
 int dos_files(uint8_t ah);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);

@@ -193,12 +193,21 @@ void tpc_run(void)
 }
 
 pub fn emit(image: &Image, plan: &Plan, out: &Path) -> Result<(), String> {
+    emit_named(image, plan, out, "")
+}
+
+pub(crate) fn emit_named(
+    image: &Image,
+    plan: &Plan,
+    out: &Path,
+    prefix: &str,
+) -> Result<(), String> {
     let entry = usize::from(image.cs) * 16 + usize::from(image.ip);
     if !plan.code.contains_key(&entry) {
         return Err(format!("missing entry block at {entry:x}"));
     }
     let runs = blocks(plan, entry);
-    let starts = runs.iter().map(|b| b[0].at).collect();
+    let starts: BTreeSet<_> = runs.iter().map(|b| b[0].at).collect();
     let write = |path: &Path, text: String| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
@@ -206,6 +215,28 @@ pub fn emit(image: &Image, plan: &Plan, out: &Path) -> Result<(), String> {
     // attributes separately from characters. Keep byte stores cheap in
     // translations with no such video segment initialization.
     let mut header = String::new();
+    if !prefix.is_empty() {
+        // Namespace only symbols defined by this translation. All images
+        // share the runtime, including guest RAM and CPU registers.
+        let mut names = String::new();
+        for sym in [
+            "run",
+            "dispatch",
+            "dir",
+            "image",
+            "image_size",
+            "cs",
+            "ip",
+            "ss",
+            "sp",
+        ] {
+            writeln!(names, "#define tpc_{sym} {prefix}tpc_{sym}").unwrap();
+        }
+        for at in &starts {
+            writeln!(names, "#define b_{at:x} {prefix}b_{at:x}").unwrap();
+        }
+        write(&out.join("symbols.h"), names)?;
+    }
     if plan.code.values().any(|i| {
         i.opcode == crate::Opcode::Mov
             && matches!(i.ops.as_slice(), [Op::Mem { .. }, Op::Imm(seg)] if *seg as u16==0xb800)
