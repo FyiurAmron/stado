@@ -32,8 +32,10 @@ nm -g --defined-only "libstado-$backend.a" | awk '$2 == "T" {print $3}' | LC_ALL
 diff -u - exports <<'EOF'
 backend_cell
 backend_cursor
+backend_frame
 backend_init
 backend_key
+backend_scan
 backend_tone
 EOF
 echo original > ORIGINAL
@@ -50,3 +52,9 @@ for fixture in "${fixtures[@]}"; do
     "${launcher[@]}" "./$runner"
     [[ $(<ORIGINAL) == original ]]
 done
+
+# Override only the archive members compiled with linked image names.
+"$cc" "${flags[@]}" '-DSTADO_PRIMARY="FIRST.EXE"' '-DSTADO_COMPANION="SECOND.EXE"' \
+    "$here/tests/companion.c" "$runtime/common/loader.c" "$runtime/common/paths.c" \
+    libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
+"${launcher[@]}" "./$runner"

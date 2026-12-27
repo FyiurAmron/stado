@@ -421,6 +421,60 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
 }
 
 pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
+    let d = &image.code;
+    for (&at, i) in &plan.code {
+        // A PUSHF/far call to the previously saved IRQ0 handler uses IRET.
+        // The BIOS vector is synthetic; installed handlers are guest roots.
+        if i.bytes == [0xff, 0x1f]
+            && matches!(&d[..at], [.., 0x33, 0xc0, 0x2e, 0xa3, _, _, 0xbb, _, _])
+            && d[at + 2..].starts_with(&[0x5f, 0x5e, 0x1f, 7, 0x5a, 0x59, 0x5b, 0x58, 0xcf])
+        {
+            plan.seams.insert(at,"uint16_t off = GetMemW(DS, wregs[BX]), seg = GetMemW(DS, wregs[BX]+2); if (!seg && off == 8) { bios_refresh_ticks(); do_popf(); } else { PushWord(sregs[CS]); PushWord(ip); sregs[CS] = seg; ip = off; }".into());
+        }
+        // int86x builds PUSH BP; INT n; POP BP; RETF on the stack. Only
+        // handle callers with the same constant vector and ordinary INT ABI.
+        if i.bytes == [0xff, 0x5e, 0xfc]
+            && at >= 92
+            && d[at - 92..].starts_with(&[
+                0x55, 0x8b, 0xec, 0x83, 0xec, 14, 0x56, 0x57, 0x1e, 0x8d, 0x4e, 0xf2, 0x89, 0x4e,
+                0xfc, 0x8c, 0x56, 0xfe, 0xc6, 0x46, 0xf2, 0x55, 0xc6, 0x46, 0xf3, 0xcd, 0x8b, 0x46,
+                6, 0x88, 0x46, 0xf4, 0xc7, 0x46, 0xf5, 0x5d, 0xcb,
+            ])
+        {
+            let vectors: BTreeSet<_> = plan
+                .code
+                .values()
+                .filter(|j| j.targets.contains(&(at - 92)))
+                .map(|j| match &d[..j.at] {
+                    [.., 0xb8, n, 0, 0x50] if !matches!(n, 0x25 | 0x26) => Some(*n),
+                    _ => None,
+                })
+                .collect();
+            if let [Some(n)] = vectors.into_iter().collect::<Vec<_>>().as_slice() {
+                plan.seams.insert(at, format!("dos_interrupt({n});"));
+            }
+        }
+        if at >= 165
+            && i.bytes == [0xff, 0x56, 4]
+            && d[..at].ends_with(&[
+                0xff, 0x76, 0xfa, 0xff, 0x76, 0xf8, 0xff, 0x76, 0xfe, 0xff, 0x76, 0xfc, 0xff, 0x76,
+                8, 0xff, 0x76, 6,
+            ])
+        {
+            let hooks = plan
+                .code
+                .values()
+                .filter(|j| j.targets.contains(&(at - 165)))
+                .filter_map(|j| match &d[..j.at] {
+                    [.., 0xb8, a, b, 0x50] => Some(u16::from_le_bytes([*a, *b]) as usize),
+                    _ => None,
+                })
+                .collect();
+            if crate::indirect::overlay(d, &hooks) {
+                plan.seams.insert(at, "dos_overlay();".into());
+            }
+        }
+    }
     for site in sites(image, plan)? {
         let body = match site.service {
             Service::Interrupt { vector, ah } => {

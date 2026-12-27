@@ -1,5 +1,6 @@
 /* Use the public seam and SDL event queue, including the BIOS peek path. */
 #include "cpu.h"
+#include "backend.h"
 #include <SDL3/SDL.h>
 #include <assert.h>
 #include <stdio.h>
@@ -37,6 +38,28 @@ void tpc_run(void)
     arrow.key.key = SDLK_UP;
     assert(SDL_PushEvent(&arrow));
     assert(key(0) == 0x4800);
+    wregs[AX] = 0x13;
+    dos_interrupt(0x10);
+    assert(mem[0x449] == 0x13 && GetMemAbsW(0x44a) == 40);
+    port_out(0x3c8, 255);
+    port_out(0x3c9, 63);
+    port_out(0x3c9, 32);
+    port_out(0x3c9, 0);
+    port_out(0x3c7, 255);
+    assert(port_in(0x3c9) == 63 && port_in(0x3c9) == 32 && !port_in(0x3c9));
+    assert(!service_irq());
+    arrow.key.scancode = SDL_SCANCODE_UP;
+    assert(SDL_PushEvent(&arrow));
+    arrow.type = SDL_EVENT_KEY_UP;
+    assert(SDL_PushEvent(&arrow));
+    int down = backend_scan();
+    int up = backend_scan();
+    if (down != 0x48 || up != 0xc8)
+        fprintf(stderr, "Unexpected scan codes: %x %x\n", down, up);
+    assert(down == 0x48 && up == 0xc8);
+    wregs[AX] = 3;
+    dos_interrupt(0x10);
+    assert(mem[0x449] == 3);
     port_out(0x61, 3);
     port_out(0x43, 0xb6);
     port_out(0x42, 0x98);

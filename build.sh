@@ -5,8 +5,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 target=linux
 backend=raw
+companion=
 usage() {
-    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] {PROGRAM.EXE OUTPUT | --capabilities}" >&2
+    echo "usage: $0 [--target linux|windows] [--backend raw|sdl3] [--companion OTHER.EXE] {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     exit 2
 }
 while [[ ${1:-} == --* ]]; do
@@ -18,14 +19,17 @@ while [[ ${1:-} == --* ]]; do
             linux:sdl3|windows:sdl3) video=window; sound=square-wave ;;
             *) usage ;;
         esac
-        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":false}\n' \
-            "$target" "$backend" "$video" "$sound"
+        graphics=false
+        if [[ $backend == sdl3 ]]; then graphics=true; fi
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s}\n' \
+            "$target" "$backend" "$video" "$sound" "$graphics"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage
     case $1 in
         --target) target=$2 ;;
         --backend) backend=$2 ;;
+        --companion) companion=$(realpath -- "$2") ;;
         *) usage ;;
     esac
     shift 2
@@ -39,6 +43,16 @@ fi
 
 exe="$(realpath -- "$1")"
 out="$(realpath -m -- "$2")"
+if [[ -n $companion ]]; then
+    primary=${exe##*/}
+    secondary=${companion##*/}
+    for name in "$primary" "$secondary"; do
+        [[ ${name^^} =~ ^[A-Z0-9_]{1,8}\.EXE$ ]] || usage
+    done
+    [[ ${primary^^} != "${secondary^^}" && -f $companion && ! $out -ef $companion &&
+       $companion != "$out.gen/"* ]] || usage
+    flags+=("-DSTADO_PRIMARY=\"${primary^^}\"" "-DSTADO_COMPANION=\"${secondary^^}\"")
+fi
 if [[ -d $out || $out -ef $exe || -L $2 || -L $out.gen || $exe == "$out.gen/"* ]]; then
     echo "Choose a separate output file" >&2
     exit 2
@@ -65,6 +79,10 @@ C
 
 cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
     --bin stado -- "$exe" "$work/gen"
+if [[ -n $companion ]]; then
+    cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
+        --bin stado -- "$companion" "$work/gen/companion"
+fi
 
 # Each generated chunk gets its own compiler process. Keep only one active
 # and avoid whole-program optimization across thousands of block functions.
@@ -75,8 +93,23 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
         ulimit -Sv 1048576
     fi
     build_runtime
+    extra=()
+    if [[ -n $companion ]]; then
+        # Give the second image its own block symbols and dispatch table.
+        mkdir secondary
+        (
+            cd secondary
+            awk '/^extern void b_/ {sub(/\(.*/, "", $3); print "#define", $3, "other_" $3}' \
+                ../gen/companion/blocks_dispatch.c > symbols.h
+            for sym in run dispatch dir image image_size cs ip ss sp; do
+                echo "#define tpc_$sym other_$sym" >> symbols.h
+            done
+            "$cc" "${flags[@]}" -include symbols.h -c ../gen/companion/*.c
+        )
+        extra=(secondary/*.o)
+    fi
     "$cc" "${flags[@]}" -c gen/*.c
-    "$cc" -o "$runner" blocks*.o image.o -Wl,--whole-archive \
+    "$cc" -o "$runner" blocks*.o image.o "${extra[@]}" -Wl,--whole-archive \
         libstado-common.a "libstado-$backend.a" -Wl,--no-whole-archive "${libs[@]}"
 )
 if [[ $target == windows && $backend == sdl3 ]]; then

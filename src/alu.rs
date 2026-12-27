@@ -49,6 +49,9 @@ fn multiply(signed: bool, bits: u8) -> String {
 /// Truncate operands to the guest operation width before computing flags.
 pub fn lower(i: &Insn) -> Option<String> {
     let name = i.opcode;
+    if let (Opcode::Aam, [0xd4, base @ 1..=255]) = (name, i.bytes.as_slice()) {
+        return Some(format!("{{ unsigned al = (uint8_t)wregs[AX]; wregs[AX] = ((al / {base}) << 8) | (al % {base}); arith_szp(al % {base}, 128); }}"));
+    }
     if matches!(name, Opcode::Daa | Opcode::Das | Opcode::Aaa | Opcode::Aas) && i.ops.is_empty() {
         return Some(format!("{{ i_{name}(); }}"));
     }

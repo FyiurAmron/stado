@@ -70,3 +70,13 @@ void backend_tone(uint16_t divisor)
 }
 
 int backend_key(int peek) { return host_bios_key(peek); }
+int backend_scan(void) { return 0; }
+void backend_frame(const uint8_t *pixels, const uint32_t *palette)
+{
+    (void)pixels;
+    (void)palette;
+    if (pixels) {
+        fputs("stado: VGA mode 13h requires the sdl3 backend\n", stderr);
+        exit(125);
+    }
+}

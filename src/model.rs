@@ -10,6 +10,9 @@ pub type Code = BTreeMap<usize, Insn>;
 
 #[derive(Default, Debug, Clone)]
 pub struct Plan {
+    pub irq: bool,
+    /// All CS values observed at explicit CS-relative memory accesses.
+    pub cs_at: BTreeMap<usize, BTreeSet<u16>>,
     pub code: Code,
     /// Entry, computed destinations and call continuations.
     pub roots: BTreeSet<usize>,

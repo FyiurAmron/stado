@@ -49,8 +49,22 @@ static void name(const char *s)
     strcpy((char *)mem + 0x30000, s);
 }
 
+/* Borland's fclose(NULL) takes the vectors for an open file, handle 1, unless
+   the segment of INT 4 differs from the null offset. */
+static void vectors(void)
+{
+    for (unsigned n = 1; n <= 4; ++n) {
+        uint16_t offset = GetMemAbsW(4 * n), segment = GetMemAbsW(4 * n + 2);
+        assert(segment && mem[cpu_address(segment, offset)] == 0xcf);
+        wregs[AX] = 0x1234;
+        dos_interrupt(n);
+        assert(wregs[AX] == 0x1234 && sregs[CS] == TPC_LOAD && !ip);
+    }
+}
+
 void tpc_run(void)
 {
+    vectors();
     name("D:\\DENIED.BIN");
     assert(call(0x3c00, 0, 0, 1) == 5);
     name("..\\BAD.BIN");

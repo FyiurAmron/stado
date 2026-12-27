@@ -198,6 +198,16 @@ static unsigned attributes(const struct stat *st)
     return (S_ISDIR(st->st_mode) ? 0x10 : 0x20) | !(st->st_mode & 0222);
 }
 
+#ifdef STADO_COMPANION
+/* Borland checks for the executable before invoking its loader. Expose
+   linked names to exact DOS lookups, without creating or opening files. */
+static bool linked_image(const char *path)
+{
+    return !strcmp(path, "C:\\" STADO_PRIMARY) ||
+           !strcmp(path, "C:\\" STADO_COMPANION);
+}
+#endif
+
 static void write_result(uint32_t dta, const char *name, const struct stat *st)
 {
     struct tm tm;
@@ -255,6 +265,13 @@ static int find_file(const char *pattern)
             char file[PATH_MAX];
             struct stat st;
             error = resolve(file, sizeof(file), q->directory, false);
+#ifdef STADO_COMPANION
+            if (error == 2 && linked_image(q->directory)) {
+                struct stat linked = {.st_mode = S_IFREG | 0444};
+                write_result(dta, slash + 1, &linked);
+                return 0;
+            }
+#endif
             if (error)
                 return error;
             if (host_stat(file, &st) || !supported(&st) ||
@@ -321,6 +338,12 @@ static int path_operation(uint8_t ah)
     if (mutation && (path[0] == 'D' || !path[3]))
         return 5;
     error = resolve(host, sizeof(host), path, ah == 0x39);
+#ifdef STADO_COMPANION
+    if (error == 2 && ah == 0x43 && al == 0 && linked_image(path)) {
+        wregs[CX] = 0x21; /* read-only, archive */
+        return 0;
+    }
+#endif
     if (error)
         return error == 2 && (ah == 0x3a || ah == 0x3b) ? 3 : error;
     struct stat st;

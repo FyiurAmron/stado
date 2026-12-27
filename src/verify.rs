@@ -33,10 +33,33 @@ impl Report {
     }
 }
 
-fn writes_cs(i: &Insn) -> bool {
+fn writes_cs(i: &Insn, plan: &Plan) -> bool {
     // CS-relative reads are common in switch tables. Reject explicit stores
     // conservatively: the plan has no proof that an indexed store misses code.
-    let cs_mem = |op: &Op| matches!(op, Op::Mem { seg, .. } if *seg == Reg::CS);
+    let cs_mem = |op: &Op| {
+        let Op::Mem {
+            seg: Reg::CS,
+            base,
+            index,
+            disp,
+            width,
+        } = op
+        else {
+            return false;
+        };
+        if *base != Reg::Absent || *index != Reg::Absent {
+            return true;
+        }
+        plan.cs_at.get(&i.at).is_none_or(|segments| {
+            segments.iter().any(|&cs| {
+                let start = usize::from(cs) * 16 + *disp as u16 as usize;
+                let end = start + *width as usize;
+                plan.code
+                    .range(start.saturating_sub(14)..end)
+                    .any(|(&at, insn)| at + insn.bytes.len() > start)
+            })
+        })
+    };
     match i.opcode {
         Opcode::Xchg => i.ops.iter().any(cs_mem),
         Opcode::Mov
@@ -64,7 +87,14 @@ fn writes_cs(i: &Insn) -> bool {
     }
 }
 
-fn check_edges(plan: &Plan, expected: &Plan, i: &Insn, next: usize, report: &mut Report) {
+fn check_edges(
+    image: &Image,
+    plan: &Plan,
+    expected: &Plan,
+    i: &Insn,
+    next: usize,
+    report: &mut Report,
+) {
     let at = i.at;
     let name = i.opcode;
     let call = name.is_call();
@@ -105,7 +135,7 @@ fn check_edges(plan: &Plan, expected: &Plan, i: &Insn, next: usize, report: &mut
         report.add("unexpected fallthrough", at, name);
     } else if !i.fallthrough
         && !(jump || returns || matches!(name, Opcode::Int | Opcode::Hlt))
-        && !(name == Opcode::Lcall && expected.code.get(&at).is_some_and(|insn| !insn.fallthrough))
+        && !(call && expected.code.get(&at).is_some_and(|insn| !insn.fallthrough))
     {
         report.add("missing continuation", at, name);
     }
@@ -117,6 +147,8 @@ fn check_edges(plan: &Plan, expected: &Plan, i: &Insn, next: usize, report: &mut
             .indirect
             .get(&at)
             .is_none_or(|targets| targets.is_empty())
+            && !expected.seams.contains_key(&at)
+            && !crate::indirect::empty_crt_call(image, &expected.code, at)
         {
             report.add("unresolved indirect", at, format!("{name} {:?}", i.ops));
         }
@@ -130,6 +162,14 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
     // Plan stores linear addresses only. Replay discovery with its original
     // segment contexts, independently of any edits to the graph being checked.
     let mut expected = discover::discover(image)?;
+    seam::analyze(image, &mut expected)?;
+    if plan.irq != expected.irq {
+        report.add(
+            "invalid interrupt polling",
+            0,
+            "hardware vector installation mismatch",
+        );
+    }
     for (&at, decoded) in &expected.code {
         match plan.code.get(&at) {
             None => report.add("missing instruction", at, "reachable from discovery"),
@@ -179,11 +219,11 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
             );
             return report.finish();
         }
-        check_edges(plan, &expected, i, next, &mut report);
+        check_edges(image, plan, &expected, i, next, &mut report);
         if plan.seams.contains_key(&at) {
             continue;
         }
-        if writes_cs(i) {
+        if writes_cs(i, &expected) {
             report.add("dynamic code", at, format!("{} {:?}", i.opcode, i.ops));
         }
         match reloc::patch(image, i) {
@@ -202,7 +242,6 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
     // A lowerable INT is still a missed service boundary if the seam pass
     // skipped it. Recompute from the graph to catch stale or spurious rewrites
     // without parsing C or duplicating the service recognition rules.
-    seam::analyze(image, &mut expected)?;
     for (&at, body) in &expected.seams {
         if plan.seams.get(&at) != Some(body) || body.trim().is_empty() {
             report.add("missing or stale seam", at, format!("expected {body}"));
@@ -332,6 +371,20 @@ mod tests {
         verify(&image, &plan).unwrap();
         let (image, plan) = fixture(&[0x2e, 0xa3, 0, 0, 0xc3]);
         assert!(verify(&image, &plan).unwrap_err().contains("dynamic code"));
+    }
+
+    #[test]
+    fn cs_data_store_must_miss_every_instruction_byte() {
+        let (image, plan) = fixture(&[0x2e, 0xa3, 5, 0, 0xc3, 0, 0]);
+        verify(&image, &plan).unwrap();
+        for bytes in [
+            &[0x2e, 0xa3, 3, 0, 0xc3][..],            // end of MOV and RET
+            &[0x2e, 0x89, 7, 0xc3],                   // indexed store
+            &[0xeb, 2, 0, 0, 0x2e, 0xa3, 3, 0, 0xc3], // starts in data, ends in code
+        ] {
+            let (image, plan) = fixture(bytes);
+            assert!(verify(&image, &plan).unwrap_err().contains("dynamic code"));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Static recursive descent in the unrelocated load module. Decode once per
 //! byte offset but propagate edges once per CS:IP: aliases can wrap differently.
 
-use crate::{Code, Image, Insn, Op, Opcode, Plan};
+use crate::{Code, Image, Insn, Op, Opcode, Plan, Reg};
 use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +54,8 @@ fn decode(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
     let terminal = opcode.terminal()
         || body == [0xcd, 0x20]
         // TPC's exit is immediately followed by an inline option table.
-        || (body == [0xcd, 0x21] && data[..at].ends_with(&[0xb4, 0x4c]));
+        || (body == [0xcd, 0x21] && (data[..at].ends_with(&[0xb4, 0x4c])
+            || data[..at].ends_with(&[0xb4,0x4c,0x8a,0x46,4])));
     Some(Insn {
         at,
         bytes: bytes.to_vec(),
@@ -176,6 +177,41 @@ pub fn discover(image: &Image) -> Result<Plan, String> {
     walk(image, crate::indirect::resolve)
 }
 
+// _exit(status) calls doexit(status,0,1). Its no-return path passes the
+// status to the DOS termination stub. Check both relative calls before
+// suppressing the continuation, which can contain the saved DGROUP.
+fn borland_exit(d: &[u8], entry: usize) -> bool {
+    let Some(wrapper) = d.get(entry..entry + 18) else {
+        return false;
+    };
+    if !wrapper.starts_with(&[
+        0x55, 0x8b, 0xec, 0xb8, 1, 0, 0x50, 0x33, 0xc0, 0x50, 0xff, 0x76, 6, 0xe8,
+    ]) || !wrapper.ends_with(&[0x5d, 0xcb])
+    {
+        return false;
+    }
+    let Some(cleanup) =
+        (entry + 16).checked_add_signed(i16::from_le_bytes([wrapper[14], wrapper[15]]) as isize)
+    else {
+        return false;
+    };
+    let Some(body) = d.get(cleanup..entry) else {
+        return false;
+    };
+    if !body.starts_with(&[0x55, 0x8b, 0xec, 0x56, 0x8b, 0x76, 8]) {
+        return false;
+    }
+    body.windows(8).enumerate().any(|(i, bytes)| {
+        let [0xff, 0x76, 4, 0x90, 0x0e, 0xe8, l, h] = bytes else {
+            return false;
+        };
+        (cleanup + i + 8)
+            .checked_add_signed(i16::from_le_bytes([*l, *h]) as isize)
+            .and_then(|p| d.get(p..))
+            .is_some_and(|s| s.starts_with(&[0x8b, 0xec, 0xb4, 0x4c, 0x8a, 0x46, 4, 0xcd, 0x21]))
+    })
+}
+
 fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Plan, String> {
     let cs = Capstone::new()
         .x86()
@@ -206,8 +242,54 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
                     })?)
                 }
             };
+            if i.ops
+                .iter()
+                .any(|op| matches!(op, Op::Mem { seg: Reg::CS, .. }))
+            {
+                plan.cs_at.entry(at).or_default().insert(seg);
+            }
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             if let Some(target) = direct(i, next) {
+                if i.opcode == Opcode::Call {
+                    let callee = image.code.get(linear(target)..).unwrap_or_default();
+                    let prior = &image.code[..at];
+                    let handler = match prior {
+                        [.., 0xbf, a, b, 0x8c, 0xc8, 0x8e, 0xc0, 0xb0, _]
+                            if callee.starts_with(&[0x50, 0x3c, 8, 0x73, 7, 4, 8, 0xe8]) =>
+                        {
+                            Some((seg, u16::from_le_bytes([*a, *b])))
+                        }
+                        [.., 0xbf, a, b, 0x8c, 0xc8, 0x8e, 0xc0, 0xb0, _]
+                            if callee.starts_with(&[
+                                0x50, 0x57, 6, 6, 0x57, 0x32, 0xe4, 0xd1, 0xe0, 0xd1, 0xe0, 0x8b,
+                                0xf8, 0x33, 0xc0, 0x8e, 0xc0, 0x58, 0xab, 0x58, 0xab,
+                            ]) =>
+                        {
+                            Some((seg, u16::from_le_bytes([*a, *b])))
+                        }
+                        [.., 0x6a, _, 0x68, c, e, 0x68, a, b, 0x0e]
+                        | [.., 0xb0, _, 0x50, 0xb8, c, e, 0x50, 0xb8, a, b, 0x50, 0x0e]
+                            if callee.starts_with(&[
+                                0x55, 0x8b, 0xec, 0x1e, 0x8a, 0x46, 10, 0xc5, 0x56, 6, 0xb4, 0x25,
+                                0xcd, 0x21,
+                            ]) =>
+                        {
+                            Some((u16::from_le_bytes([*c, *e]), u16::from_le_bytes([*a, *b])))
+                        }
+                        _ => None,
+                    };
+                    if let Some(handler) = handler {
+                        plan.irq = true;
+                        plan.roots.insert(linear(handler));
+                        pending.push(handler);
+                    }
+                }
+                if i.opcode == Opcode::Call
+                    && image.code[..at].ends_with(&[0x0e])
+                    && borland_exit(&image.code, linear(target))
+                {
+                    i.fallthrough = false;
+                }
                 if i.opcode == Opcode::Lcall
                     && image.relocs.contains(&(at + i.bytes.len() - 2))
                     && pascal_exit(&cs, image, target)

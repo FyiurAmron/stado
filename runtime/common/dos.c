@@ -90,8 +90,14 @@ static void dos_service(void)
         exit(0);
     case 0x4c:
         exit(wregs[AX] & 0xff);
+    case 0x07: {
+        int key = bios_key(0);
+        if (key > 255 && !(key & 255))
+            pending = key >> 8;
+        SetModRMRegB(0, key);
+        return;
+    }
     case 0x01:
-    case 0x07:
     case 0x08:
         SetModRMRegB(0, read_key());
         if (ah == 1)
@@ -119,7 +125,7 @@ static void dos_service(void)
         }
         interrupt_error(0x21, "unterminated DOS string");
     case 0x0b:
-        SetModRMRegB(0, key_ready() ? 0xff : 0);
+        SetModRMRegB(0, (mem[0x449] == 0x13 ? bios_key(1) != EOF : key_ready()) ? 0xff : 0);
         return;
     default:
         if (!dos_files(ah) && !dos_paths(ah) && !dos_system(ah))
@@ -248,10 +254,13 @@ void dos_interrupt(uint8_t n)
     PushWord(ip);
     IF = TF = 0;
     if (segment || offset >= 256) {
-        /* Translated guest handler owns this frame, including its IRET. */
-        sregs[CS] = segment;
-        ip = offset;
-        return;
+        if (segment != DUMMY_SEG || offset != DUMMY_OFF) {
+            /* Translated guest handler owns this frame, including its IRET. */
+            sregs[CS] = segment;
+            ip = offset;
+            return;
+        }
+        offset = 0x28; /* plain IRET */
     }
 
     native_service(offset);

@@ -110,33 +110,111 @@ static void init_psp(int argc, char **argv)
     tail[len] = '\r';
 }
 
-int main(int argc, char **argv)
+#ifdef STADO_COMPANION
+#include <setjmp.h>
+#include <strings.h>
+extern const uint8_t other_image[];
+extern const size_t other_image_size;
+extern const uint16_t other_cs, other_ip, other_ss, other_sp;
+extern void other_run(void);
+static jmp_buf restart;
+static char tail[127];
+static int secondary;
+#endif
+
+/* The Borland exec loader receives two far pointers, to the filename and
+   the length-prefixed command tail. Only statically linked images can run. */
+void dos_overlay(void)
+{
+#ifdef STADO_COMPANION
+    unsigned sp = wregs[SP];
+    unsigned name = cpu_address(GetMemW(SS, sp + 2), GetMemW(SS, sp));
+    unsigned args = cpu_address(GetMemW(SS, sp + 6), GetMemW(SS, sp + 4));
+    char file[128];
+    char *base = file;
+    for (unsigned i = 0; i < sizeof file; ++i) {
+        file[i] = GetMemAbsB(name+i);
+        if (file[i] == ':' || file[i] == '\\' || file[i] == '/')
+            base = file+i+1;
+        if (file[i])
+            continue;
+        if (strcasecmp(base, STADO_PRIMARY) && strcasecmp(base, STADO_COMPANION))
+            break;
+        unsigned len = GetMemAbsB(args);
+        if (len >= sizeof tail)
+            break;
+        for (unsigned j = 0; j < len; ++j)
+            tail[j] = GetMemAbsB(args+j+1);
+        tail[len] = 0;
+        secondary = !strcasecmp(base, STADO_COMPANION);
+        longjmp(restart, 1);
+    }
+#else
+    fputs("stado: DOS program replacement requires --companion\n", stderr);
+#endif
+    wregs[AX] = 0xffff;
+}
+
+static void load(int argc, char **argv, const uint8_t *image, size_t size,
+                 uint16_t cs, uint16_t ss, uint16_t start, uint16_t sp)
 {
     /* The generator already applied MZ fixups, including CS and SS. */
-    sregs[CS] = tpc_cs;
-    sregs[SS] = tpc_ss;
+    sregs[CS] = cs;
+    sregs[SS] = ss;
     sregs[DS] = sregs[ES] = TPC_PSP;
-    ip = wregs[SI] = tpc_ip;
-    wregs[SP] = wregs[DI] = tpc_sp;
+    ip = wregs[SI] = start;
+    wregs[SP] = wregs[DI] = sp;
     wregs[DX] = TPC_PSP;
     wregs[CX] = 0x7309;
     wregs[BP] = 0x091c;
     IF = 1;
 
-    unsigned entry = 16u * tpc_cs + tpc_ip;
-    unsigned stack = 16u * tpc_ss + (uint16_t)(tpc_sp - 2);
-    if (tpc_image_size > DOS_TOP * 16u - IMAGE_BASE ||
-        entry - IMAGE_BASE >= tpc_image_size ||
+    unsigned entry = 16u * cs + start;
+    unsigned stack = 16u * ss + (uint16_t)(sp - 2);
+    if (size > DOS_TOP * 16u - IMAGE_BASE ||
+        entry - IMAGE_BASE >= size ||
         stack < IMAGE_BASE || stack + 2 > DOS_TOP * 16u)
         tpc_trap("invalid MZ image, entry point or stack", 0);
-    memcpy(mem + IMAGE_BASE, tpc_image, tpc_image_size);
+    memcpy(mem + IMAGE_BASE, image, size);
 
     /* Default interrupt vectors are distinct 0000:00nn service addresses. */
-    for (unsigned n = 0; n < 256; ++n)
+    for (unsigned n = 0; n < 256; ++n) {
         SetMemAbsW(4 * n, n);
+        SetMemAbsW(4 * n + 2, 0);
+    }
+    /* INT 1 to 4 only return. As on a PC, they have a segment: Borland's
+       fclose(NULL) sees from that of INT 4 that address 0 holds no file. */
+    mem[DUMMY_SEG * 16 + DUMMY_OFF] = 0xcf;
+    for (unsigned n = 1; n <= 4; ++n) {
+        SetMemAbsW(4 * n, DUMMY_OFF);
+        SetMemAbsW(4 * n + 2, DUMMY_SEG);
+    }
     SetMemAbsW(0x413, DOS_TOP / 64); /* conventional KiB */
     init_psp(argc, argv);
+}
+
+int main(int argc, char **argv)
+{
+    load(argc, argv, tpc_image, tpc_image_size, tpc_cs, tpc_ss, tpc_ip, tpc_sp);
     dos_init(argc, argv);
+#ifdef STADO_COMPANION
+    if (setjmp(restart)) {
+        /* Preserve the BIOS data area, video RAM, palette and open handles. */
+        memset(mem + ENV_SEG * 16, 0, (DOS_TOP - ENV_SEG) * 16);
+        memset(wregs, 0, sizeof wregs);
+        memset(high_words, 0, sizeof high_words);
+        CF = PF = AF = ZF = SF = TF = DF = OF = 0;
+        dta_seg = TPC_PSP;
+        dta_off = 0x80;
+        char *args[] = {NULL, tail, NULL};
+        if (secondary) {
+            load(2, args, other_image, other_image_size, other_cs, other_ss, other_ip, other_sp);
+            other_run();
+            tpc_trap("companion returned without DOS termination", 0);
+        }
+        load(2, args, tpc_image, tpc_image_size, tpc_cs, tpc_ss, tpc_ip, tpc_sp);
+    }
+#endif
     tpc_run();
     tpc_trap("compiler returned without DOS termination", 0);
 }

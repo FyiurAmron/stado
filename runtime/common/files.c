@@ -237,6 +237,11 @@ static int file_service(uint8_t ah)
 int dos_files(uint8_t ah)
 {
     switch (ah) {
+    case 0x67: /* The process handle table is already fully allocated. */
+        CF = wregs[BX] > HANDLE_COUNT;
+        if (CF)
+            wregs[AX] = 8;
+        return 1;
     case 0x44:
         if ((uint8_t)wregs[AX] != 0)
             return 0;

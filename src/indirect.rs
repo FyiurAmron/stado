@@ -138,6 +138,29 @@ fn indexed(
     let end = at + i.bytes.len();
     let prior = &d[at.saturating_sub(80)..at];
     let mut start = cs + disp;
+    if reg == Reg::BX {
+        if let [.., 0x83, 0xfb, n @ 0..=127, 0x77, _, 0xd1, 0xe3] = prior {
+            return targets(d, cs, start, 2, usize::from(*n) + 1);
+        }
+        // Linear search over keys followed by the same number of handlers.
+        if let [.., 0xb9, n, 0, 0xbb, l, h, 0x2e, 0x8b, 7, 0x3b, 0x46, _, 0x74, 7, 0x83, 0xc3, 2, 0xe2, 0xf3, 0xeb, _] =
+            prior
+        {
+            if disp == 2 * usize::from(*n) {
+                return targets(
+                    d,
+                    cs,
+                    cs + usize::from(u16::from_le_bytes([*l, *h])) + disp,
+                    2,
+                    usize::from(*n),
+                );
+            }
+        }
+        // Borland switch: CMP BX,max; JBE scale; JMP default; SHL BX,1.
+        if let [.., 0x83, 0xfb, n @ 0..=127, 0x76, 3, 0xe9, _, _, 0xd1, 0xe3] = prior {
+            return targets(d, cs, start, 2, usize::from(*n) + 1);
+        }
+    }
     if reg == Reg::Absent {
         return targets(d, cs, start, 2, 1);
     }
@@ -517,6 +540,251 @@ fn text_drivers(image: &Image, code: &Code, bases: &Set, slot: u8) -> Set {
     out
 }
 
+// Borland's large-model CRT passes DGROUP in DX and saves it in CS.
+// The startup/cleanup walkers consume six-byte (kind, priority, IP, CS) records.
+fn borland_dgroup(image: &Image) -> Option<usize> {
+    let d = &image.code;
+    if d.first() != Some(&0xba)
+        || d.get(3..6) != Some(&[0x2e, 0x89, 0x16])
+        || d.get(8..12) != Some(&[0xb4, 0x30, 0xcd, 0x21])
+        || !image.relocs.contains(&1)
+    {
+        return None;
+    }
+    Some(word(d, 1)? * 16)
+}
+
+fn borland(image: &Image, code: &Code, tables: &Edges) -> Edges {
+    let d = &image.code;
+    let mut edges = Edges::new();
+    let Some(ds) = borland_dgroup(image) else {
+        return edges;
+    };
+    let mut hooks = BTreeMap::<usize, Set>::new();
+    let mut args = BTreeMap::<usize, Set>::new();
+    for &p in &image.relocs {
+        if p >= ds + 2 && word(d, p) == Some(0) {
+            if let Some(ip) = word(d, p - 2) {
+                hooks.entry(p - ds - 2).or_default().insert(ip);
+            }
+        }
+        if let Some([0xc7, 6, a, b, 0, 0, 0xc7, 6, c, e, l, h]) = d.get(p.saturating_sub(4)..p + 8)
+        {
+            let slot = u16::from_le_bytes([*c, *e]);
+            if slot.checked_add(2) == Some(u16::from_le_bytes([*a, *b]))
+                && code.contains_key(&(p - 4))
+            {
+                hooks
+                    .entry(slot as usize)
+                    .or_default()
+                    .insert(u16::from_le_bytes([*l, *h]) as usize);
+            }
+        }
+    }
+    for i in code
+        .values()
+        .filter(|i| i.opcode == Opcode::Call && i.targets.len() == 1)
+    {
+        let entry = i.targets[0];
+        let prior = &d[..i.at];
+        if let [.., 0xbe, a, b, 0xbf, c, e] = prior {
+            let start = ds + u16::from_le_bytes([*a, *b]) as usize;
+            let end = ds + u16::from_le_bytes([*c, *e]) as usize;
+            if let Some(table) = d.get(start..end) {
+                for (n, row) in table.chunks_exact(6).enumerate() {
+                    if row[0] > 1
+                        || row[4..] != [0, 0]
+                        || image.relocs.contains(&(start + 6 * n + 4)) != (row[0] == 1)
+                    {
+                        continue;
+                    }
+                    let op = if row[0] == 1 { 0x5f } else { 0x57 };
+                    for (&site, j) in code.range(entry..entry + 100) {
+                        if j.bytes == [0x26, 0xff, op, 2] {
+                            edges.entry(site).or_default().insert(word(row, 2).unwrap());
+                            // The argv initializer saves its near return IP
+                            // in DGROUP while it replaces the startup stack.
+                            let ip = word(row, 2).unwrap();
+                            if let Some([0x8f, 6, l, h, 0x8f, 6, _, _, 0x8f, 6, _, _]) =
+                                d.get(ip..ip + 12)
+                            {
+                                for (&ret, k) in code.range(ip..ip + 512) {
+                                    if k.bytes == [0xff, 0x26, *l, *h] {
+                                        edges.entry(ret).or_default().insert(site + j.bytes.len());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if d[entry..].starts_with(&[0x55, 0x8b, 0xec]) {
+            for j in before(code, i.at, 24) {
+                if j.control {
+                    break;
+                }
+                if let Some(ip) = load(j, Reg::AX) {
+                    if d.get(j.at + 3) == Some(&0x50)
+                        && d.get(ip..ip + 3) == Some(&[0x55, 0x8b, 0xec])
+                    {
+                        args.entry(entry).or_default().insert(ip);
+                    }
+                }
+            }
+        }
+    }
+    // Follow the formatter and its helpers that forward the get/unget pair.
+    for (entry, callbacks) in args {
+        let mut pending = vec![entry];
+        let mut seen = Set::new();
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let Some(i) = code.get(&at) else { continue };
+            if i.fallthrough {
+                pending.push(at + i.bytes.len());
+            }
+            if !i.opcode.is_call()
+                || i.targets
+                    .iter()
+                    .any(|&t| t >= entry && t < at && !d[t..].starts_with(&[0x55, 0x8b, 0xec]))
+                || i.targets.contains(&(at + 3))
+                || d[..at].ends_with(&[0xff, 0x76, 6, 0xff, 0x76, 4])
+            {
+                pending.extend(&i.targets);
+                pending.extend(tables.get(&at).into_iter().flatten());
+                if i.targets.contains(&(at + 3)) && d.get(at + 3) == Some(&0xe9) {
+                    pending.push(at + 6);
+                }
+            }
+            if matches!(i.bytes.as_slice(), [0xff, 0x56, 4 | 6 | 14]) {
+                edges.entry(at).or_default().extend(&callbacks);
+            }
+        }
+    }
+    for (&at, i) in code {
+        match i.bytes.as_slice() {
+            [0xff, 0xe3] if matches!(&d[..at], [.., 0xd1, 0xe3, 0xf7, 0xdb, 0x81, 0xc3, _, _]) => {
+                // Jump into a suffix of an unrolled ADD AX,CX sequence.
+                let mut p = at + 2;
+                if d.get(p) == Some(&0x90) {
+                    p += 1;
+                }
+                let first = p;
+                while d.get(p..p + 2) == Some(&[3, 0xc1]) {
+                    p += 2;
+                }
+                if p > first
+                    && p % 16 == (word(d, at - 2).unwrap() + 14) % 16
+                    && d[p..].starts_with(&[2, 0x66, 8])
+                {
+                    edges.entry(at).or_default().extend((first..=p).step_by(2));
+                }
+            }
+            [0xff, 0x1e, _, _] => {
+                if let Some(set) = hooks.get(&word(d, at + 2).unwrap()) {
+                    edges.insert(at, set.clone());
+                }
+            }
+            [0xff, 0x26, _, _] if at < ds => {
+                let slot = ds + word(d, at + 2).unwrap();
+                if let Some(ip) = word(d, slot) {
+                    if ip > 0 && ip < ds {
+                        edges.entry(at).or_default().insert(ip);
+                    }
+                }
+            }
+            [0xff, 0xe1] if d[..at].ends_with(&[0x59, 0x83, 0xc1, 3]) => {
+                // scanf: CALL $+3; JMP helper; helper skips the JMP on return.
+                for (&p, j) in code.range(..at) {
+                    if j.bytes.len() == 3
+                        && j.opcode == Opcode::Jmp
+                        && d[..p].ends_with(&[0xe8, 0, 0])
+                        && j.targets.iter().any(|&t| t < at && at - t < 128)
+                    {
+                        edges.entry(at).or_default().insert(p + 3);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    edges.retain(|_, set| !overlay(d, set));
+    edges
+}
+
+// Borland's exec loader copies itself to the environment block and replaces
+// the whole DOS process. Intercept the caller before it destroys the image.
+pub(crate) fn overlay(d: &[u8], set: &Set) -> bool {
+    let Some(&entry) = set.first() else {
+        return false;
+    };
+    let Some(body) = d.get(entry..entry + 40) else {
+        return false;
+    };
+    set.len() == 1
+        && body.starts_with(&[
+            0x55, 0x8b, 0xec, 0x83, 0xec, 12, 0xfc, 0x56, 0x1e, 0x57, 6, 0xa1, 0x77, 0, 0x2e, 0xa3,
+        ])
+        && body[18..]
+            == [
+                0xb8, 0, 0x3d, 0x1e, 0xc5, 0x56, 4, 0xcd, 0x21, 0x1f, 0x89, 0x46, 0xfe, 0x73, 3,
+                0xe9, 0xff, 1, 0x8e, 6, 0x7b, 0,
+            ]
+}
+
+// An unreferenced atexit registrar leaves the CRT exit loop empty. Require
+// the initialized count, loop guard and matching decrement/index sequence.
+pub(crate) fn empty_crt_call(image: &Image, code: &Code, at: usize) -> bool {
+    let d = &image.code;
+    let Some(ds) = borland_dgroup(image) else {
+        return false;
+    };
+    if matches!(d.get(at..at + 4), Some([0x26, 0xff, 0x5f, 2]))
+        && d[..at].ends_with(&[0x26, 0x80, 0x3f, 0, 0x26, 0xc6, 7, 0xff, 6, 0x74, 7])
+    {
+        let mut found = false;
+        for i in code.values().filter(|i| {
+            i.opcode == Opcode::Call && i.targets.iter().any(|&p| p < at && at - p < 100)
+        }) {
+            let [.., 0xbe, a, b, 0xbf, c, e] = &d[..i.at] else {
+                return false;
+            };
+            let Some(rows) = d.get(
+                ds + u16::from_le_bytes([*a, *b]) as usize
+                    ..ds + u16::from_le_bytes([*c, *e]) as usize,
+            ) else {
+                return false;
+            };
+            if rows.len() % 6 != 0 || rows.chunks_exact(6).any(|r| r[0] != 0) {
+                return false;
+            }
+            found |= !rows.is_empty();
+        }
+        return found;
+    }
+    let [.., 0xff, 0x0e, a, b, 0x8b, 0x1e, c, e, 0xd1, 0xe3, 0xd1, 0xe3] = &d[..at] else {
+        return false;
+    };
+    if (a, b) != (c, e)
+        || !d[at..].starts_with(&[0xff, 0x9f])
+        || !d[at + 4..].starts_with(&[0x83, 0x3e, *a, *b, 0, 0x75, 0xe9])
+    {
+        return false;
+    }
+    let count = u16::from_le_bytes([*a, *b]);
+    word(d, ds + count as usize) == Some(0)
+        && !code.values().any(|i| {
+            i.at != at - 12
+                && i.at != at + 4
+                && matches!(i.ops.first(), Some(Op::Mem {
+                    seg: Reg::DS, base: Reg::Absent, disp, ..
+                }) if *disp as u16 == count)
+        })
+}
+
 pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
     let d = &image.code;
     let mut bases = Set::from([image.cs as usize * 16]);
@@ -541,6 +809,98 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
         };
         let mut site = at;
         let mut out = match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Call, _)
+                if i.bytes == [0xff, 0x14]
+                    && matches!(
+                        &d[..at],
+                        [
+                            ..,
+                            0x83,
+                            0xfb,
+                            _,
+                            0x76,
+                            2,
+                            0x33,
+                            0xdb,
+                            0xd1,
+                            0xe3,
+                            0xbe,
+                            _,
+                            _,
+                            3,
+                            0xf3
+                        ]
+                    ) =>
+            {
+                let mut set = Set::new();
+                for (&p, j) in code.range(cs..at) {
+                    if j.bytes[0] == 0xbf
+                        && j.bytes[1..] == d[at - 4..at - 2]
+                        && d[p + 3..].starts_with(&[0x8c, 0xd8, 0x8e, 0xc0])
+                    {
+                        for item in d[p + 7..].chunks_exact(4).take(usize::from(d[at - 12]) + 1) {
+                            let [0xb8, l, h, 0xab] = item else { break };
+                            set.insert(cs + usize::from(u16::from_le_bytes([*l, *h])));
+                        }
+                    }
+                }
+                set
+            }
+            (Opcode::Call, _)
+                if i.bytes == [0xff, 0x14]
+                    && d[..at]
+                        .ends_with(&[0xd1, 0xe0, 3, 0xf0, 0x8b, 4, 0x3d, 0, 0, 0x58, 0x74, 7])
+                    && at >= 15
+                    && d[at - 15] == 0xbe =>
+            {
+                let mut set = Set::new();
+                for (&p, j) in code.range(cs..at) {
+                    if j.bytes[0] == 0xbf
+                        && j.bytes[1..] == d[at - 14..at - 12]
+                        && d[p + 3..].starts_with(&[0x8c, 0xd8, 0x8e, 0xc0])
+                    {
+                        let Some([.., 0xb0, vector, 0xe8, _, _]) = d.get(..p) else {
+                            continue;
+                        };
+                        let mut selectors = Set::new();
+                        for k in code.values() {
+                            if k.bytes == [0xcd, *vector] {
+                                if let Some(ah) = before(code, k.at, 16)
+                                    .take_while(|j| !j.control)
+                                    .find_map(|j| load(j, Reg::AH))
+                                {
+                                    selectors.insert(ah);
+                                } else {
+                                    selectors.extend(0..256);
+                                }
+                            }
+                            // int86x wrapper: the first byte argument becomes AH.
+                            if k.opcode == Opcode::Lcall
+                                && d[..k.at].ends_with(&[0xb8, *vector, 0, 0x50])
+                                && k.at >= 55
+                            {
+                                for caller in
+                                    code.values().filter(|j| j.targets.contains(&(k.at - 55)))
+                                {
+                                    if let [.., 0xb0, n, 0x50, 0x0e] = &d[..caller.at] {
+                                        selectors.insert(*n as usize);
+                                    } else {
+                                        selectors.extend(0..256);
+                                    }
+                                }
+                            }
+                        }
+                        for (n, item) in d[p + 7..].chunks_exact(4).take(256).enumerate() {
+                            let [0xb8, l, h, 0xab] = item else { break };
+                            let off = u16::from_le_bytes([*l, *h]);
+                            if off != 0 && selectors.contains(&n) {
+                                set.insert(cs + off as usize);
+                            }
+                        }
+                    }
+                }
+                set
+            }
             (Opcode::Lcall, _)
                 if i.bytes == [0x26, 0xff, 0x19] && d[..at].ends_with(&[6, 0x57, 6, 0x57]) =>
             {
@@ -631,6 +991,9 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
         if !out.is_empty() {
             result.entry(site).or_default().extend(out);
         }
+    }
+    for (site, targets) in borland(image, code, &result) {
+        result.entry(site).or_default().extend(targets);
     }
     result
 }
@@ -742,6 +1105,16 @@ mod tests {
         assert!(p.roots.contains(&48));
         img.code[39] = 20;
         assert!(crate::discover::discover(&img).unwrap().indirect.is_empty());
+    }
+
+    #[test]
+    fn borland_switch_uses_inclusive_unsigned_bound() {
+        let img = image(&[
+            0x83, 0xfb, 1, 0x76, 3, 0xe9, 7, 0, 0xd1, 0xe3, 0x2e, 0xff, 0xa7, 18, 0, 0xc3, 0xc3,
+            0xc3, 16, 0, 17, 0, 15, 0,
+        ]);
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&10], Set::from([16, 17]));
     }
 
     #[test]

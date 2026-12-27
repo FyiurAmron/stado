@@ -1,11 +1,49 @@
 #include "cpu.h"
 #include "backend.h"
+#include "host.h"
 #include <stdio.h>
 #include <stdlib.h>
 
 static int terminal, next_cell = -1;
-static uint8_t crtc, speaker, retrace;
+static uint8_t crtc, speaker, retrace, pic_mask;
 static uint16_t divisor;
+static uint16_t pit_latch;
+static int pit_high;
+static uint16_t timer;
+static uint8_t scan, dac, component;
+static uint32_t palette[256];
+unsigned irq_budget = 256;
+
+/* Translations that install hardware handlers poll at block boundaries.
+   The interrupted CS:IP is a dispatch root, so guest IRET resumes there. */
+int service_irq(void)
+{
+    static uint64_t frame, tick, keyboard;
+    struct timespec now;
+    irq_budget = 256;
+    if (host_clock(&now))
+        return 0;
+    uint64_t ns = now.tv_sec * 1000000000ULL + now.tv_nsec;
+    if (ns >= keyboard && !(pic_mask & 2) && GetMemAbsW(38)) {
+        keyboard = ns + 1000000;
+        int key = backend_scan();
+        if (key) {
+            scan = key;
+            dos_interrupt(9);
+            return 1;
+        }
+    }
+    if (ns >= frame && mem[0x449] == 0x13) {
+        frame = ns + 14285714;
+        backend_frame(mem + 0xa0000, palette);
+    }
+    if (ns >= tick && !(pic_mask & 1) && GetMemAbsW(34)) {
+        tick = ns + (timer ? timer : 65536ULL)*1000000000ULL/1193182;
+        dos_interrupt(8);
+        return 1;
+    }
+    return 0;
+}
 
 static void silence(void)
 {
@@ -49,6 +87,12 @@ void video_write(unsigned cell, uint16_t value)
     next_cell = cell + 1;
 }
 
+void video_byte(unsigned offset)
+{
+    if (terminal || !(offset & 1))
+        video_write(offset / 2, GetMemAbsW(PAGE + (offset & ~1u)));
+}
+
 static void scroll(int down, int count)
 {
     int left = wregs[CX] & 255, top = wregs[CX] >> 8;
@@ -83,6 +127,47 @@ int video_service(uint8_t ah)
     unsigned cell = mem[0x451] * COLS + mem[0x450];
     uint8_t al = wregs[AX];
     switch (ah) {
+    case 0:
+        if ((al & 0x7f) == 0x13) {
+            SetMemAbsB(0x449, 0x13);
+            SetMemAbsW(0x44a, 40);
+            if (!(al & 0x80))
+                for (unsigned i = 0; i < 65536; ++i)
+                    mem[0xa0000+i] = 0;
+            break;
+        }
+        if ((al & 0x7f) != 3)
+            return 0;
+        if (mem[0x449] == 0x13)
+            backend_frame(NULL, NULL);
+        SetMemAbsB(0x449, 3);
+        SetMemAbsW(0x44a, COLS);
+        SetMemAbsW(0x450, 0);
+        if (!(al & 0x80)) {
+            for (unsigned i = 0; i < ROWS * COLS; ++i) {
+                SetMemAbsW(PAGE + i * 2, 0x720);
+                if (terminal)
+                    backend_cell(i, 0x720);
+            }
+        }
+        cursor(0);
+        break;
+    case 0x12:
+        if ((uint8_t)wregs[BX] == 0x31) {
+            SetModRMRegB(0, 0x12);
+            break;
+        }
+        if ((uint8_t)wregs[BX] != 0x10)
+            return 0;
+        wregs[BX] = 3; /* color, 256 KiB */
+        wregs[CX] = 9;
+        break;
+    case 0x1a:
+        if (al != 0)
+            return 0;
+        wregs[BX] = 8; /* VGA color */
+        SetModRMRegB(0, 0x1a);
+        break;
     case 1:
         SetMemAbsW(0x460, wregs[CX]);
         break;
@@ -108,7 +193,7 @@ int video_service(uint8_t ah)
         }
         break;
     case 0x0f:
-        wregs[AX] = COLS << 8 | mem[0x449];
+        wregs[AX] = mem[0x44a] << 8 | mem[0x449];
         SetModRMRegB(56, mem[0x462]);
         break;
     case 0x11:
@@ -126,8 +211,20 @@ int video_service(uint8_t ah)
 uint8_t port_in(uint16_t port)
 {
     switch (port) {
+    case 0x21: return pic_mask;
+    case 0x60: return scan;
+    case 0x3c9: {
+        uint8_t v = palette[dac] >> (16-8*component);
+        if (++component == 3) { component = 0; ++dac; }
+        return v >> 2;
+    }
+    /* Open bus: no joystick, AdLib or Sound Blaster. */
+    case 0x201: case 0x388: case 0x22a: case 0x22c: case 0x22e: return 0xff;
+    case 0x40:
+        pit_high = !pit_high;
+        return pit_high ? pit_latch : pit_latch >> 8;
     case 0x61: return speaker;
-    case 0x3da: return retrace ^= 1; /* alternating display-enable phases */
+    case 0x3da: return retrace ^= 9; /* alternating display-enable/retrace phases */
     default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }
 }
@@ -137,6 +234,25 @@ void port_out(uint16_t port, uint8_t value)
     static uint16_t position;
     static int high;
     switch (port) {
+    case 0x3c7: case 0x3c8: dac = value; component = 0; return;
+    case 0x3c9: {
+        unsigned shift = 16-8*component;
+        palette[dac] = (palette[dac] & ~(255u << shift)) | ((value & 63u)*255/63 << shift);
+        if (++component == 3) { component = 0; ++dac; }
+        return;
+    }
+    case 0x20: return;
+    case 0x21: pic_mask = value; return;
+    case 0x201: case 0x388: case 0x389: case 0x226: case 0x22c: return;
+    /* DMA channel 1 has no attached audio device. */
+    case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83: return;
+    case 0x40:
+        if (pit_high)
+            timer = (timer & 255) | value << 8;
+        else
+            timer = value;
+        pit_high = !pit_high;
+        return;
     case 0x3d4: crtc = value; return;
     case 0x3d5:
         if (crtc == 14)
@@ -150,6 +266,18 @@ void port_out(uint16_t port, uint8_t value)
         speaker = value;
         return;
     case 0x43:
+        if (value == 0x36) {
+            pit_high = 0;
+            return;
+        }
+        if (value == 0) {
+            struct timespec now;
+            if (host_clock(&now))
+                tpc_trap("PIT clock unavailable", (sregs[CS] - TPC_LOAD) * 16u + ip);
+            pit_latch = -(now.tv_sec * 1193182ULL + now.tv_nsec * 1193182ULL / 1000000000);
+            pit_high = 0;
+            return;
+        }
         high = 0;
         return;
     case 0x42:

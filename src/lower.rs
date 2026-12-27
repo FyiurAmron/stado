@@ -61,7 +61,9 @@ fn dword(op: &Op) -> Option<&'static str> {
 
 fn port(op: &Op) -> Option<String> {
     match op {
-        Op::Imm(n @ (0x42 | 0x43 | 0x61)) => Some(n.to_string()),
+        Op::Imm(
+            n @ (2 | 3 | 0x0a..=0x0c | 0x20 | 0x21 | 0x40 | 0x42 | 0x43 | 0x60 | 0x61 | 0x83),
+        ) => Some(n.to_string()),
         Op::Reg(r) if *r == Reg::DX => Some("wregs[DX]".into()),
         _ => None,
     }
@@ -86,6 +88,12 @@ pub fn lower(i: &Insn) -> Option<String> {
         return Some(code);
     }
     let body = match (i.opcode, i.ops.as_slice()) {
+        (Opcode::In, [Op::Reg(Reg::AX), Op::Imm(0x40)]) => {
+            "wregs[AX] = port_in(0x40) | 0xff00u;".into()
+        }
+        (Opcode::Out, [Op::Reg(Reg::DX), Op::Reg(Reg::AX)]) => {
+            "port_out(wregs[DX], (uint8_t)wregs[AX]); port_out(wregs[DX]+1, wregs[AX] >> 8);".into()
+        }
         (Opcode::In, [Op::Reg(r), p]) if *r == Reg::AL => {
             format!("SetModRMRegB(0, port_in({}));", port(p)?)
         }
@@ -194,6 +202,9 @@ mod tests {
     #[test]
     fn synchronous_interrupts_and_division() {
         assert_eq!(emit(&[0xcd, 0x21]).unwrap(), "{ dos_interrupt(33); }");
+        let aam = emit(&[0xd4, 16]).unwrap();
+        assert!(aam.contains("al / 16") && aam.contains("al % 16"));
+        assert!(emit(&[0xd4, 0]).is_none());
         assert_eq!(emit(&[0xcc]).unwrap(), "{ dos_interrupt(3); }");
         for (bytes, code) in [
             ([0xf6, 0xf1], "i_divb(GetModRMRegB(8))"),

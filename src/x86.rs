@@ -72,7 +72,7 @@ opcodes! {
     Cmc => X86_INS_CMC "cmc", Cmp => X86_INS_CMP "cmp",
     Cmpsb => X86_INS_CMPSB "cmpsb", Cmpsw => X86_INS_CMPSW "cmpsw",
     Cwd => X86_INS_CWD "cwd", Cwde => X86_INS_CWDE "cwde",
-    Daa => X86_INS_DAA "daa", Das => X86_INS_DAS "das",
+    Daa => X86_INS_DAA "daa", Das => X86_INS_DAS "das", Aam => X86_INS_AAM "aam",
     Dec => X86_INS_DEC "dec", Div => X86_INS_DIV "div", Enter => X86_INS_ENTER "enter",
     Fldcw => X86_INS_FLDCW "fldcw", Fninit => X86_INS_FNINIT "fninit",
     Fnstcw => X86_INS_FNSTCW "fnstcw", Hlt => X86_INS_HLT "hlt",

@@ -1,7 +1,7 @@
 //! Emit ordinary C translation units. Each guest block has its own function;
 //! even edges crossing object files can be direct sibling jumps.
 
-use crate::{lower, reloc, Image, Insn, Plan};
+use crate::{lower, reloc, Image, Insn, Op, Plan};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
@@ -85,6 +85,9 @@ fn emit_block(
     block: &[&Insn],
 ) -> Result<(), String> {
     writeln!(out, "\nvoid b_{:x}(void)\n{{", block[0].at).unwrap();
+    if plan.irq {
+        out.push_str("    if (IF && !--irq_budget && service_irq()) { __attribute__((musttail)) return tpc_dispatch(); }\n");
+    }
     let last = block.last().unwrap();
     // Calls have a discovery fallthrough (the return address), but their
     // immediate successor is always the callee, even for CALL +0.
@@ -199,8 +202,19 @@ pub fn emit(image: &Image, plan: &Plan, out: &Path) -> Result<(), String> {
     let write = |path: &Path, text: String| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
+    // CRTs that construct a color text pointer in memory can update
+    // attributes separately from characters. Keep byte stores cheap in
+    // translations with no such video segment initialization.
+    let mut header = String::new();
+    if plan.code.values().any(|i| {
+        i.opcode == crate::Opcode::Mov
+            && matches!(i.ops.as_slice(), [Op::Mem { .. }, Op::Imm(seg)] if *seg as u16==0xb800)
+    }) {
+        header.push_str("#define STADO_VIDEO_BYTES 1\n");
+    }
+    header.push_str(HEADER);
     for (n, chunk) in chunks(&runs).enumerate() {
-        let mut text = HEADER.to_owned();
+        let mut text = header.clone();
         for block in chunk {
             emit_block(&mut text, image, plan, &starts, block)?;
         }

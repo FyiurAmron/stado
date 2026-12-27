@@ -6,6 +6,8 @@
 
 #define TPC_LOAD 0x1010u
 #define TPC_PSP 0x1000u
+/* Address of an IRET, as in the PC BIOS, for vectors without a handler. */
+enum { DUMMY_SEG = 0xf000, DUMMY_OFF = 0xff53 };
 
 extern const uint8_t tpc_image[];
 extern const size_t tpc_image_size;
@@ -22,6 +24,9 @@ void port_out(uint16_t port, uint8_t value);
 void video_init(void);
 int video_service(uint8_t ah);
 void video_write(unsigned cell, uint16_t value);
+void video_byte(unsigned offset);
+extern unsigned irq_budget;
+int service_irq(void);
 extern uint8_t mem[1u << 20];
 extern int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 extern uint16_t dta_seg, dta_off;
@@ -30,6 +35,7 @@ void tpc_run(void);
 _Noreturn void tpc_trap(const char *reason, uint32_t site);
 void dos_init(int argc, char **argv);
 void dos_interrupt(uint8_t n);
+void dos_overlay(void);
 int dos_files(uint8_t ah);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);
@@ -91,7 +97,12 @@ static inline uint16_t GetMemW(unsigned seg, uint16_t off)
 
 static inline void SetMemB(unsigned seg, uint16_t off, uint8_t value)
 {
-    SetMemAbsB(cpu_address(sregs[seg], off), value);
+    uint32_t addr = cpu_address(sregs[seg], off);
+    SetMemAbsB(addr, value);
+#ifdef STADO_VIDEO_BYTES
+    if (addr - 0xb8000u < 80 * 25 * 2)
+        video_byte(addr - 0xb8000u);
+#endif
 }
 
 static inline void SetMemW(unsigned seg, uint16_t off, uint16_t value)

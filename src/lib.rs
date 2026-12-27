@@ -147,6 +147,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses the SKUNNY executables"]
+    fn borland_corpus() {
+        for (name, irq) in [("HELPME", false), ("PIZZA", true), ("GAME", true)] {
+            let path = format!("corpus/ext/SKUNNY/{name}.EXE");
+            let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+            let mut plan = discover::discover(&image).unwrap();
+            seam::analyze(&image, &mut plan).unwrap();
+            verify::verify(&image, &plan).unwrap();
+            assert_eq!(plan.irq, irq);
+            assert_eq!(
+                plan.seams.values().any(|body| body == "dos_overlay();"),
+                irq
+            );
+        }
+    }
+
+    #[test]
     fn seam_takes_precedence_over_lowering() {
         let image = Image {
             code: vec![0x90],

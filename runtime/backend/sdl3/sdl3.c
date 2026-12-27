@@ -7,6 +7,7 @@
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
+static SDL_Texture *screen;
 static SDL_AudioStream *audio;
 static SDL_AtomicInt frequency;
 static uint16_t cells[ROWS * COLS];
@@ -22,6 +23,8 @@ static _Noreturn void fail(const char *what)
 
 static void shutdown_sdl(void)
 {
+    if (screen)
+        SDL_DestroyTexture(screen);
     if (audio)
         SDL_DestroyAudioStream(audio);
     if (renderer)
@@ -56,6 +59,40 @@ static void open_window(void)
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX) ||
         !SDL_StartTextInput(window))
         fail("text window");
+}
+
+void backend_frame(const uint8_t *pixels, const uint32_t *palette)
+{
+    if (!interactive)
+        return;
+    open_window();
+    if (!pixels) {
+        SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
+                                         SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        dirty = true;
+        return;
+    }
+    if (!screen) {
+        screen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888,
+                                   SDL_TEXTUREACCESS_STREAMING, 320, 200);
+        if (!screen)
+            fail("VGA texture");
+        SDL_SetTextureScaleMode(screen, SDL_SCALEMODE_NEAREST);
+    }
+    SDL_SetRenderLogicalPresentation(renderer, 320, 240, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    void *base;
+    int pitch;
+    if (!SDL_LockTexture(screen, NULL, &base, &pitch))
+        fail("VGA upload");
+    for (unsigned y = 0; y < 200; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)base + pitch*y);
+        for (unsigned x = 0; x < 320; x++)
+            row[x] = palette[pixels[320*y+x]];
+    }
+    SDL_UnlockTexture(screen);
+    SDL_RenderTexture(renderer, screen, NULL, NULL);
+    SDL_RenderPresent(renderer);
+    dirty = false;
 }
 
 static void color(unsigned index)
@@ -182,6 +219,41 @@ void backend_cell(unsigned cell, uint16_t value)
         dirty = true;
     }
     present(false);
+}
+
+int backend_scan(void)
+{
+    static const uint8_t set1[] = {
+        [SDL_SCANCODE_ESCAPE]=1, [SDL_SCANCODE_RETURN]=28, [SDL_SCANCODE_SPACE]=57,
+        [SDL_SCANCODE_LCTRL]=29, [SDL_SCANCODE_RCTRL]=29, [SDL_SCANCODE_LALT]=56,
+        [SDL_SCANCODE_RALT]=56, [SDL_SCANCODE_LSHIFT]=42, [SDL_SCANCODE_RSHIFT]=54,
+        [SDL_SCANCODE_UP]=72, [SDL_SCANCODE_DOWN]=80, [SDL_SCANCODE_LEFT]=75,
+        [SDL_SCANCODE_RIGHT]=77, [SDL_SCANCODE_TAB]=15, [SDL_SCANCODE_BACKSPACE]=14,
+    };
+    static const uint8_t letters[] = {30,48,46,32,18,33,34,35,23,36,37,38,50,
+                                      49,24,25,16,19,31,20,22,47,17,45,21,44};
+    if (!interactive)
+        return 0;
+    open_window();
+    SDL_Event event;
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
+        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+            exit(0);
+        if ((event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP) || event.key.repeat)
+            continue;
+        unsigned s = event.key.scancode;
+        int code = s < SDL_arraysize(set1) ? set1[s] : 0;
+        if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z)
+            code = letters[s-SDL_SCANCODE_A];
+        if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0)
+            code = 2+s-SDL_SCANCODE_1;
+        if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10)
+            code = 59+s-SDL_SCANCODE_F1;
+        if (code)
+            return code | (event.type == SDL_EVENT_KEY_UP ? 128 : 0);
+    }
+    return 0;
 }
 
 int backend_key(int peek)

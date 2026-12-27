@@ -303,9 +303,22 @@ def generated_blocks(directory):
 def check_seam(site, raw, mnemonic, kind, code, starts):
     irq = mnemonic in ("int", "int3")
     if kind != "seam":
-        require(not irq and "dos_interrupt(" not in code and "entries=" not in code
+        require(not irq and "dos_interrupt(" not in code and "dos_overlay(" not in code and "entries=" not in code
                 and "bios_refresh_ticks(" not in code,
                 f"unreported seam at {site:x}")
+        return
+    if mnemonic in ("call", "lcall"):
+        action = code.strip().splitlines()[0]
+        if raw == bytes.fromhex("ff 56 04"):
+            require(action == "{ dos_overlay(); }", "invalid exec seam")
+        elif raw == bytes.fromhex("ff 5e fc"):
+            require(re.fullmatch(r"\{ dos_interrupt\(\d{1,3}\); \}", action),
+                    "invalid stack interrupt seam")
+        else:
+            require(raw == bytes.fromhex("ff 1f") and
+                    "if (!seg && off == 8) { bios_refresh_ticks(); do_popf(); }" in action
+                    and "PushWord(sregs[CS]); PushWord(ip); sregs[CS] = seg; ip = off;" in action,
+                    "invalid timer chain seam")
         return
     evidence = re.search(r"entries=\{([^}]*)\} resume=([0-9a-f]+)", code)
     require(evidence and int(evidence[2], 16) == site + len(raw),
@@ -335,10 +348,10 @@ def check_seam(site, raw, mnemonic, kind, code, starts):
 
 
 def interrupt_exit(image, at, end, code):
-    """Match the two terminal encodings in discover.rs, independent of the C."""
+    """Match terminal encodings in discover.rs, independent of the C."""
     opcode = image[at:end].lstrip(b"\x26\x2e\x36\x3e")
     terminal = opcode == b"\xcd\x20" or (
-        opcode == b"\xcd\x21" and at >= 2 and image[at-2:at] == b"\xb4\x4c")
+        opcode == b"\xcd\x21" and image[:at].endswith((b"\xb4\x4c", b"\xb4\x4c\x8a\x46\x04")))
     action = " ".join(re.sub(r"/\*.*?\*/", "", code, flags=re.S).split())
     save = "uint16_t resume_cs = sregs[CS], resume_ip = ip;"
     guard = ("if (sregs[CS] != resume_cs || ip != resume_ip) { "
@@ -347,6 +360,40 @@ def interrupt_exit(image, at, end, code):
             len(save) < action.find("dos_interrupt(") < action.index(guard),
             f"missing interrupt guard at {at:x}")
     return terminal
+
+
+def borland_exit(image, site, rows, ends):
+    if image[site-1:site+1] != b"\x0e\xe8" or len(rows[site][2]) != 1:
+        return False
+    entry, = rows[site][2]
+    if image[entry:entry+14] != bytes.fromhex("55 8bec b80100 50 33c0 50 ff7606 e8"):
+        return False
+    cleanup = entry + 16 + struct.unpack_from("<h", image, entry+14)[0]
+    call = image.find(bytes.fromhex("ff7604 90 0e e8"), cleanup, entry)
+    if call < 0:
+        return False
+    stub = call + 8 + struct.unpack_from("<h", image, call+6)[0]
+    return image[stub:stub+9] == bytes.fromhex("8bec b44c 8a4604 cd21")
+
+
+def empty_crt_call(image, site, raw):
+    if image[:1] != b"\xba" or image[3:6] != b"\x2e\x89\x16":
+        return False
+    ds = (struct.unpack_from("<H", image, 1)[0] - 0x1010)*16
+    if raw == bytes.fromhex("26ff5f02"):
+        if not image[:site].endswith(bytes.fromhex("26803f00 26c607ff 06 7407")):
+            return False
+        for match in re.finditer(rb"\xbe(..)\xbf(..)\xe8(..)", image[:site], re.S):
+            if match.end()+int.from_bytes(match[3], "little", signed=True) == site-72:
+                a, b = (int.from_bytes(match[i], "little") for i in (1, 2))
+                return a < b and (b-a)%6 == 0 and not any(image[ds+a:ds+b:6])
+    if raw[:2] == b"\xff\x9f" and site >= 12:
+        count = image[site-10:site-8]
+        offset = ds + int.from_bytes(count, "little")
+        return (image[offset:offset+2] == b"\0\0" and
+                image[site-12:site] == b"\xff\x0e"+count+b"\x8b\x1e"+count+b"\xd1\xe3"*2 and
+                image[site+4:site+11] == b"\x83\x3e"+count+b"\0\x75\xe9")
+    return False
 
 
 def pascal_exit(image, site, rows, ends):
@@ -426,7 +473,8 @@ def closure(rows, blocks, dispatch, entry, functions, image):
             if call and end not in starts:
                 missing_returns.append(site)
             if call or jump or conditional:
-                require(targets, f"missing target evidence at {site:x}")
+                require(targets or (call and (kind == "seam" or empty_crt_call(image, site, raw))),
+                        f"missing target evidence at {site:x}")
             if index + 1 != len(steps):
                 require(not (call or jump or conditional or returns or interrupt),
                         f"transfer inside block at {site:x}")
@@ -455,12 +503,16 @@ def closure(rows, blocks, dispatch, entry, functions, image):
         require(body.count("tpc_trap(") == int(trap is not None)
                 and (trap is None or body.rstrip().endswith(trap)),
                 f"unexpected or missing trap in b_{at:x}")
+        if body.lstrip().startswith("if (IF && !--irq_budget && service_irq()) { "
+                                    "__attribute__((musttail)) return tpc_dispatch(); }"):
+            expected.insert(0, "tpc_dispatch")
         edges = re.findall(r"return (b_[0-9a-f]+|tpc_dispatch)\(\);", body)
         require(edges == expected and body.count("musttail") == len(edges),
                 f"incorrect tail transfer in b_{at:x}: {edges} vs {expected}")
     require(ends.keys() == rows.keys(), f"{len(rows.keys() - ends.keys())} manifest sites lack code")
     for site in missing_returns:
-        require(pascal_exit(image, site, rows, ends), f"missing return root {ends[site]:x}")
+        require(pascal_exit(image, site, rows, ends) or borland_exit(image, site, rows, ends),
+                f"missing return root {ends[site]:x}")
     return dynamic
 
 
