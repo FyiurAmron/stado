@@ -7,7 +7,9 @@
 #endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "nuked/opl3.h"
+#include "config.h"
 
 enum { MIX_RATE = 48000 };
 
@@ -27,8 +29,10 @@ static struct {
 } pcm;
 static uint16_t cells[ROWS * COLS];
 static unsigned cursor;
-static bool interactive, dirty, graphics;
+static bool interactive, dirty, graphics, toggle;
 static Uint64 last_frame;
+
+#include "terminal.h"
 
 static _Noreturn void fail(const char *what)
 {
@@ -53,6 +57,7 @@ static void shutdown_sdl(void)
 
 int backend_init(void)
 {
+    config_load();
     /* Keep pipes usable for batch runs. Create no window for a compiler
        which only uses DOS file handles, even at an interactive prompt. */
     const char *force = getenv("STADO_SDL_WINDOW");
@@ -60,7 +65,42 @@ int backend_init(void)
     for (unsigned i = 0; i < ROWS * COLS; ++i)
         cells[i] = 0x720;
     dirty = true;
+#ifdef _WIN32
+    if (interactive)
+        atexit(hold_console);
+#endif
     return interactive;
+}
+
+/* Take the fullscreen key before it is queued: the keyboard, BIOS and mouse
+   paths each read only some events. SDL cannot change the window here, so
+   leave a user event that wakes a blocking read. */
+static bool SDLCALL filter_event(void *data, SDL_Event *event)
+{
+    (void)data;
+    static SDL_Scancode held;
+    if (event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP)
+        return true;
+    SDL_Scancode s = event->key.scancode;
+    if (held && s == held) {
+        if (event->type == SDL_EVENT_KEY_UP)
+            held = 0;
+        return false;
+    }
+    if (event->type == SDL_EVENT_KEY_UP || event->key.repeat)
+        return true;
+    int key = 0;
+    if (s == SDL_SCANCODE_F11)
+        key = KEY_F11;
+    else if (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER)
+        key = (event->key.mod & SDL_KMOD_ALT ? KEY_ALT_ENTER : 0) |
+              (event->key.mod & SDL_KMOD_GUI ? KEY_WIN_ENTER : 0);
+    if (!(key & config.keys))
+        return true;
+    held = s;
+    toggle = true;
+    *event = (SDL_Event){.type = SDL_EVENT_USER};
+    return true;
 }
 
 static void open_window(void)
@@ -70,8 +110,11 @@ static void open_window(void)
     if (!SDL_Init(SDL_INIT_VIDEO))
         fail("video initialization");
     atexit(shutdown_sdl);
-    if (!SDL_CreateWindowAndRenderer("stado", COLS * 16, ROWS * 24,
-                                     SDL_WINDOW_RESIZABLE, &window, &renderer) ||
+    SDL_SetEventFilter(filter_event, NULL);
+    int width = config.scale ? config.scale * 320 : COLS * 16;
+    int height = config.scale ? config.scale * 240 : ROWS * 24;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | (config.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
+    if (!SDL_CreateWindowAndRenderer("stado", width, height, flags, &window, &renderer) ||
         !SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX) ||
         !SDL_StartTextInput(window))
@@ -80,8 +123,11 @@ static void open_window(void)
 
 static void present_graphics(void)
 {
-    /* Every VGA geometry fills the same 4:3 tube. */
-    SDL_SetRenderLogicalPresentation(renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    /* Every VGA geometry fills the same 4:3 tube, unless the pixels of
+       320x200 and 640x400 should be square. */
+    bool square = config.square && (screen->h == 200 || screen->h == 400);
+    SDL_SetRenderLogicalPresentation(renderer, 640, square ? 400 : 480,
+                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, screen, NULL, NULL);
@@ -96,6 +142,7 @@ void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
         return;
     open_window();
     graphics = pixels != NULL;
+    close_console(false);
     if (!pixels) {
         SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
                                          SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -256,6 +303,16 @@ void backend_cell(unsigned cell, uint16_t value)
     present(false);
 }
 
+static void apply_toggle(void)
+{
+    if (!toggle)
+        return;
+    toggle = false;
+    SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+    dirty = true;
+    present(true);
+}
+
 #include "mouse.h"
 
 /* Set 1 code without the E0 prefix, or zero. */
@@ -317,11 +374,17 @@ int backend_scan(void)
     if (!interactive)
         return -1;
     open_window();
+    close_console(false);
     SDL_Event event;
     SDL_PumpEvents();
+    apply_toggle();
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             exit(0);
+        if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
+            dirty = true;
+            present(true);
+        }
         pointer_event(&event);
         if ((event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP) || event.key.repeat)
             continue;
@@ -363,6 +426,7 @@ int backend_key(int peek)
     if (!interactive)
         return host_bios_key(peek);
     open_window();
+    close_console(!peek);
     present(true);
     static char *text;
     static const char *next;
@@ -381,6 +445,7 @@ int backend_key(int peek)
                 return EOF;
             fail("keyboard");
         }
+        apply_toggle();
         pointer_event(&event);
         switch (event.type) {
         case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -472,15 +537,15 @@ static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, in
             break;
         for (int i = 0; i < count; ++i) {
             phase = (phase + hz) % MIX_RATE;
-            int sample = !hz ? 0 : phase < MIX_RATE / 2 ? 2400 : -2400;
+            int sample = !hz ? 0 : (phase < MIX_RATE / 2 ? 24 : -24) * config.speaker;
             if (fm_active) {
                 int16_t pair[2];
                 OPL3_GenerateResampled(&fm, pair);
-                sample += (pair[0] + pair[1]) / 2;
+                sample += (pair[0] + pair[1]) / 2 * config.fm / 100;
             }
             if (!pcm.paused && pcm.index < pcm.size) {
                 if (!pcm.muted)
-                    sample += (pcm.samples[pcm.index] - 128) * 112;
+                    sample += (pcm.samples[pcm.index] - 128) * 112 * config.digital / 100;
                 pcm.fraction += pcm.rate;
                 pcm.index += pcm.fraction / MIX_RATE;
                 pcm.fraction %= MIX_RATE;

@@ -1,0 +1,33 @@
+# SDL3 settings
+
+`sdl3` runners read `.stado-config` in the startup directory, which is also
+`C:`. DOS programs cannot see the file, since its name is not 8.3. The runner
+never writes it. Without the file, the defaults below apply. `mini` and `sys`
+do not read it.
+
+[`config/default`](../config/default) is a template with every setting
+commented out. The corpus build scripts in `tools/` copy it next to
+`sdl3` runners unless a `.stado-config` is already there. A `.stado-config` in
+the corpus item's directory takes the place of the template.
+
+| Setting | Environment | Values | Default |
+| --- | --- | --- | --- |
+| `fullscreen` | `STADO_FULLSCREEN` | `off`, `on` | `off` |
+| `fullscreen.key` | `STADO_FULLSCREEN_KEY` | any of `f11`, `alt+enter`, `win+enter`; or `none` | `f11 win+enter` |
+| `scale` | `STADO_SCALE` | `auto`, 1-16 (times 320x240) | `auto` |
+| `aspect` | `STADO_ASPECT` | `4:3`, `square` | `4:3` |
+| `volume.fm` | `STADO_VOLUME_FM` | 0-100 | 100 |
+| `volume.digital` | `STADO_VOLUME_DIGITAL` | 0-100 | 100 |
+| `volume.speaker` | `STADO_VOLUME_SPEAKER` | 0-100 | 100 |
+| `mouse.grab` | `STADO_MOUSE_GRAB` | `off`, `on` | `off` |
+| `console` | `STADO_CONSOLE` | `auto`, `keep` (Windows only) | `auto` |
+| `midi` | `STADO_MIDI` | see [audio](audio.md) | `off` |
+
+A set environment variable wins over the file. Names and keywords ignore
+case; `#` starts a comment. Unknown settings and invalid values print a
+warning and are ignored.
+
+- The DOS program does not receive the fullscreen keys. The desktop can
+  reserve Windows-key combinations, in which case only F11 works.
+- `aspect = square` affects modes with 200 or 400 lines, shown at 8:5. The
+  other modes stay at 4:3.

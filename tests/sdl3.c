@@ -296,6 +296,39 @@ static void grabbed(void)
     exit(0);
 }
 
+static void press(SDL_Scancode scan, SDL_Keymod mod, bool down)
+{
+    SDL_Event event = {.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP}};
+    event.key.scancode = scan;
+    event.key.mod = mod;
+    event.key.down = down;
+    assert(SDL_PushEvent(&event) == (down || (scan != SDL_SCANCODE_F11 && !(mod & SDL_KMOD_GUI))));
+}
+
+/* Each poll path toggles; the guest sees neither press nor release. */
+static void fullscreen(void)
+{
+    int count;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    SDL_Window *window = windows[0];
+    SDL_free(windows);
+    assert(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+    press(SDL_SCANCODE_F11, 0, true);
+    press(SDL_SCANCODE_F11, 0, false);
+    assert(!backend_scan());
+    SDL_SyncWindow(window);
+    assert(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+    press(SDL_SCANCODE_RETURN, SDL_KMOD_LGUI, true);
+    press(SDL_SCANCODE_RETURN, SDL_KMOD_LGUI, false);
+    assert(backend_key(1) == EOF);
+    SDL_SyncWindow(window);
+    assert(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+    /* Alt+Enter belongs to the guest by default. */
+    press(SDL_SCANCODE_RETURN, SDL_KMOD_LALT, true);
+    press(SDL_SCANCODE_RETURN, SDL_KMOD_LALT, false);
+    assert(backend_scan() == 0x1c && backend_scan() == 0x9c);
+}
+
 static int key(int peek)
 {
     wregs[AX] = peek << 8;
@@ -402,6 +435,7 @@ void tpc_run(void)
     SetMemAbsW(36, 9);
     SetMemAbsW(38, 0);
     frames();
+    fullscreen();
     pointer();
     wregs[AX] = 3;
     dos_interrupt(0x10);

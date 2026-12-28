@@ -40,7 +40,7 @@ with the relevant details.
 | Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | ALSA |
 | Win x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | WinMM |
 
-See [audio](docs/audio.md), [mouse](docs/mouse.md) and [video](docs/video.md) configuration.
+See [audio](docs/audio.md), [mouse](docs/mouse.md), [video](docs/video.md) and [SDL3 settings](docs/config.md) configuration.
 
 The target and backend are selected at compile time. Generated C is independent
 of both. The runtime consists of a common library implementing DOS and BIOS

@@ -37,13 +37,14 @@ pcm.null { type null }
 pcm.!default { type file slave.pcm "null" file "$work/pcm.bin" format "raw" }
 EOF
 elif [[ $backend == sdl3 ]]; then
-    fixtures+=(sdl3)
+    fixtures+=(config sdl3)
     export STADO_SDL_WINDOW=1 SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy
     if [[ $target == windows ]]; then
         cp "$("$cc" -print-file-name=SDL3.dll)" "$work/"
     fi
 fi
 cd "$work"
+cp "$here/config/default" template
 # Each backend implements exactly the backend.h entry points.
 nm -A -g --defined-only "libstado-$backend.a" | awk '/:(backend|midi)\.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
 nm -u "libstado-$backend.a" > imports

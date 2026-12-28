@@ -72,6 +72,9 @@ for dir in "${items[@]}"; do
         find "$dir" -mindepth 1 -maxdepth 1 ! -iname '*.exe' \
             -exec cp -r --update=none -t "$out" {} +
     fi
+    if [[ ${backend:-$default} == sdl3 ]]; then
+        cp --update=none "$here/config/default" "$out/.stado-config"
+    fi
     for program in "${programs[@]}"; do
         base=$(basename "$program")
         base=${base%.*}

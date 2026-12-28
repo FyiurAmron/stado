@@ -1,0 +1,31 @@
+# Settings for the sdl3 backend. Copy to .stado-config in the directory the
+# program starts in. Remove the leading # from a setting to change it.
+# Environment variables take precedence. See docs/config.md.
+
+# off, on
+#fullscreen = off
+
+# Any of f11, alt+enter and win+enter, or none. The DOS program does not
+# receive these keys.
+#fullscreen.key = f11 win+enter
+
+# Window size in multiples of 320x240, 1 to 16, or auto
+#scale = auto
+
+# 4:3, or square pixels in modes with 200 or 400 lines
+#aspect = 4:3
+
+# 0 to 100
+#volume.fm = 100
+#volume.digital = 100
+#volume.speaker = 100
+
+# on: keep the mouse in the window and pass unbounded motion
+#mouse.grab = off
+
+# Windows: auto closes a console opened only for this program; keep leaves it
+# open, with any messages.
+#console = auto
+
+# Linux: ALSA sequencer client:port. Windows: output number or default.
+#midi = off

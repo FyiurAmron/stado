@@ -54,9 +54,8 @@ static void pointer_event(SDL_Event *event)
 
 static void mouse_enable(void)
 {
-    const char *grab = getenv("STADO_MOUSE_GRAB");
     mouse.on = true;
-    mouse_grab = grab && atoi(grab) && SDL_SetWindowRelativeMouseMode(window, true);
+    mouse_grab = config.grab && SDL_SetWindowRelativeMouseMode(window, true);
     /* Without a grab, start from a pointer already over the window. */
     if (!mouse_grab && SDL_GetMouseFocus() == window) {
         SDL_Event event = {.type = SDL_EVENT_MOUSE_MOTION};
@@ -77,6 +76,7 @@ int backend_mouse(struct backend_mouse *state)
         state->pointer ? SDL_ShowCursor() : SDL_HideCursor();
     present(false);
     SDL_PumpEvents();
+    apply_toggle();
     /* Leave keys queued, but let a guest that waits for a click quit. */
     if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
         exit(0);
