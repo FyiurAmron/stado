@@ -14,6 +14,13 @@ fn before(code: &Code, at: usize, n: usize) -> impl Iterator<Item = &Insn> {
     code.range(at.saturating_sub(n)..at).rev().map(|(_, i)| i)
 }
 
+// Discovery can still be pruning speculative roots with invalid direct edges.
+fn target_starts_with(d: &[u8], i: &Insn, pattern: &[u8]) -> bool {
+    i.targets
+        .iter()
+        .any(|&t| d.get(t..).is_some_and(|s| s.starts_with(pattern)))
+}
+
 fn load(i: &Insn, reg: Reg) -> Option<usize> {
     match i.ops.as_slice() {
         [Op::Reg(r), Op::Imm(v)] if *r == reg && i.opcode == Opcode::Mov => {
@@ -68,11 +75,9 @@ fn records(code: &Code, d: &[u8], cs: usize, site: usize, field: usize) -> Set {
         // DB count,stride followed by (key,handler[,second handler]).
         // Multiple searches may branch to a common call site.
         if after > site
-            || !code.range(after..site).any(|(_, j)| {
-                j.targets
-                    .iter()
-                    .any(|&t| d[t..].starts_with(&[0x2e, 0x8a, 0x0f, 0x32, 0xed, 0x43]))
-            })
+            || !code
+                .range(after..site)
+                .any(|(_, j)| target_starts_with(d, j, &[0x2e, 0x8a, 0x0f, 0x32, 0xed, 0x43]))
         {
             continue;
         }
@@ -293,7 +298,9 @@ pub(crate) fn far_callbacks(
     }
     for &(cs, ip) in visited {
         let at = crate::reloc::linear(cs, ip);
-        let first = &code[&at];
+        let Some(first) = code.get(&at) else {
+            continue; // undecodable
+        };
         let Some((slot, Op::Imm(offset))) = direct_store(first) else {
             continue;
         };
@@ -986,9 +993,7 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
                 callbacks(code, &incoming, word(d, at - 35).unwrap(), cs)
             }
             (Opcode::Call, [Op::Imm(_)])
-                if i.targets
-                    .iter()
-                    .any(|&t| d[t..].starts_with(&[0x8b, 0xcb, 0x2e, 0x8a, 7, 0x83, 0xc3, 3])) =>
+                if target_starts_with(d, i, &[0x8b, 0xcb, 0x2e, 0x8a, 7, 0x83, 0xc3, 3]) =>
             {
                 let Some(v) = before(code, at, 3).next().and_then(|j| load(j, Reg::BX)) else {
                     continue;
@@ -1064,6 +1069,25 @@ mod tests {
             ip: 0,
             relocs: Set::new(),
         }
+    }
+
+    #[test]
+    fn out_of_range_call_is_not_a_table_lookup() {
+        let img = image(&[0xe8, 2, 0, 0xc3]); // call 5; ret
+        assert_eq!(
+            crate::discover::discover(&img).unwrap_err(),
+            "target 0000:0005 outside load module"
+        );
+    }
+
+    #[test]
+    fn out_of_range_branch_is_not_a_record_search() {
+        // mov bx,0; je 11; call cs:[bx+1]; ret
+        let img = image(&[0xbb, 0, 0, 0x74, 6, 0x2e, 0xff, 0x57, 1, 0xc3]);
+        assert_eq!(
+            crate::discover::discover(&img).unwrap_err(),
+            "target 0000:000b outside load module"
+        );
     }
 
     #[test]

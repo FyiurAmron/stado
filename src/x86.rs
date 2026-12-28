@@ -41,6 +41,8 @@ macro_rules! opcodes {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Opcode {
             Invalid,
+            /// Borland INT 3Eh emulator function; the operand is its number.
+            Fshortcut,
             $($op,)*
             Other(X86Insn),
         }
@@ -49,6 +51,7 @@ macro_rules! opcodes {
             pub fn name(self) -> &'static str {
                 match self {
                     Self::Invalid => "invalid",
+                    Self::Fshortcut => "fshortcut",
                     $(Self::$op => $text,)*
                     Self::Other(_) => "unsupported",
                 }

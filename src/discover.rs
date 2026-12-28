@@ -18,12 +18,66 @@ fn in_segment(seg: u16, at: usize) -> Option<Address> {
     Some((seg, ip.try_into().ok()?))
 }
 
+// Borland and Microsoft linkers turn WAIT+ESC pairs into interrupts for the
+// x87 emulator. Return an equivalent x87 encoding for the decoder. It is one
+// byte shorter than the original because the WAIT is dropped.
+fn emulated(data: &[u8]) -> Option<Vec<u8>> {
+    let (&[0xcd, n], rest) = data.split_first_chunk()? else {
+        return None;
+    };
+    let mut out = match n {
+        0x34..=0x3b => vec![n + 0xa4],
+        // The top bits of the ESC byte select the segment override.
+        0x3c => {
+            let esc = *rest.first()?;
+            if !matches!(esc & 0x3f, 0x18..=0x1f) {
+                return None;
+            }
+            vec![[0x3e, 0x36, 0x2e, 0x26][usize::from(esc >> 6)], esc | 0xc0]
+        }
+        _ => return None,
+    };
+    out.extend(&rest[usize::from(n == 0x3c)..]);
+    Some(out)
+}
+
+fn decode(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
+    if at >= data.len() {
+        return None;
+    }
+    let data = &data[..data.len().min(at + 15)];
+    let special = |opcode, len, ops| Insn {
+        at,
+        bytes: data[at..at + len].to_vec(),
+        opcode,
+        prefixes: Default::default(),
+        ops,
+        targets: Vec::new(),
+        fallthrough: true,
+        control: false,
+    };
+    match &data[at..] {
+        [0xcd, 0x3d, ..] => return Some(special(Opcode::Wait, 2, vec![])),
+        [0xcd, 0x3e, function, 0x90, ..] => {
+            let ops = vec![Op::Imm((*function).into())];
+            return Some(special(Opcode::Fshortcut, 4, ops));
+        }
+        _ => {}
+    }
+    if let Some(bytes) = emulated(&data[at..]) {
+        let mut i = decode_x86(cs, &bytes, 0)?;
+        let len = i.bytes.len() + 1;
+        i.at = at;
+        i.bytes = data[at..at + len].to_vec();
+        return Some(i);
+    }
+    decode_x86(cs, data, at)
+}
+
 // Decode operands even when lowering is unavailable. In particular, x87
 // memory operands can exceed two bytes.
-fn decode(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
-    let raw = cs
-        .disasm_count(&data[at..data.len().min(at + 15)], 0, 1)
-        .ok()?;
+fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
+    let raw = cs.disasm_count(&data[at..], 0, 1).ok()?;
     let insn = raw.first()?;
     let bytes = insn.bytes();
     let (opcode, prefixes, body) = crate::x86::decode(insn.id(), bytes)?;
@@ -157,10 +211,10 @@ fn indirect_addr(image: &Image, site: &Insn, seg: u16, at: usize) -> Option<Addr
 
 // Even if the caller is itself behind a dispatch table, a relocated far
 // transfer records the callee's exact entry and segment in the load module.
-fn entries(image: &Image) -> BTreeSet<Address> {
+fn entries(image: &Image, rejected: &BTreeSet<usize>) -> BTreeSet<Address> {
     let mut roots = BTreeSet::from([(image.cs, image.ip)]);
     for &r in &image.relocs {
-        if r < 3 || r >= image.code.len() {
+        if r < 3 || r >= image.code.len() || rejected.contains(&r) {
             continue;
         }
         if let Some([0x9a | 0xea, a, b, c, d]) = image.code.get(r - 3..r + 2) {
@@ -171,6 +225,60 @@ fn entries(image: &Image) -> BTreeSet<Address> {
         }
     }
     roots
+}
+
+// The far-transfer opcode can also be data in the preceding instruction,
+// as in PUSH [4FEAh]; PUSH segment. Reject it if reached code instead uses
+// the relocated word in an instruction that starts after that byte.
+fn false_entries<'a>(image: &'a Image, code: &'a Code) -> impl Iterator<Item = usize> + 'a {
+    image.relocs.iter().copied().filter(move |&r| {
+        r >= 3
+            && matches!(image.code.get(r - 3), Some(0x9a | 0xea))
+            && !code.contains_key(&(r - 3))
+            && code
+                .range(r - 2..r)
+                .any(|(&at, i)| at + i.bytes.len() >= r + 2)
+    })
+}
+
+// A far entry is also false if its direct edges reach undecodable bytes.
+// A genuine transfer to them is still reported once its own site is reached.
+fn undecodable_entries(image: &Image, code: &Code) -> Vec<usize> {
+    let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
+    for (&at, i) in code {
+        for &target in &i.targets {
+            incoming.entry(target).or_default().push(at);
+        }
+        if i.fallthrough {
+            incoming.entry(at + i.bytes.len()).or_default().push(at);
+        }
+    }
+    let far = |r: usize| match image.code.get(r.checked_sub(3)?..r + 2)? {
+        &[0x9a | 0xea, a, b, c, d] => Some(linear((
+            u16::from_le_bytes([c, d]),
+            u16::from_le_bytes([a, b]),
+        ))),
+        _ => None,
+    };
+    let sites: Vec<_> = image
+        .relocs
+        .iter()
+        .filter_map(|&r| Some((r, far(r)?)))
+        .collect();
+    let mut pending: Vec<_> = incoming.keys().copied().collect();
+    pending.extend(sites.iter().map(|&(_, at)| at));
+    pending.retain(|at| !code.contains_key(at));
+    let mut invalid = BTreeSet::new();
+    while let Some(at) = pending.pop() {
+        if invalid.insert(at) {
+            pending.extend(incoming.get(&at).into_iter().flatten());
+        }
+    }
+    sites
+        .into_iter()
+        .filter(|(_, at)| invalid.contains(at))
+        .map(|(r, _)| r)
+        .collect()
 }
 
 pub fn discover(image: &Image) -> Result<Plan, String> {
@@ -213,6 +321,28 @@ fn borland_exit(d: &[u8], entry: usize) -> bool {
 }
 
 fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Plan, String> {
+    let mut rejected = BTreeSet::new();
+    loop {
+        let (plan, error) = walk_from(image, &resolve, entries(image, &rejected))?;
+        let count = rejected.len();
+        rejected.extend(false_entries(image, &plan.code));
+        if error.is_some() {
+            rejected.extend(undecodable_entries(image, &plan.code));
+        }
+        if rejected.len() == count {
+            return error.map_or(Ok(plan), Err);
+        }
+    }
+}
+
+// Continue past undecodable paths: they can come from a false entry, which
+// only the rest of the graph can disprove. Return the first such error.
+fn walk_from(
+    image: &Image,
+    resolve: impl Fn(&Image, &Code) -> Targets,
+    entries: BTreeSet<Address>,
+) -> Result<(Plan, Option<String>), String> {
+    let mut error = None;
     let cs = Capstone::new()
         .x86()
         .mode(ArchMode::Mode16)
@@ -220,7 +350,7 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
         .build()
         .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?;
     let mut plan = Plan::default();
-    let mut pending: Vec<_> = entries(image).into_iter().collect();
+    let mut pending: Vec<_> = entries.into_iter().collect();
     plan.roots.extend(pending.iter().copied().map(linear));
     let mut visited = BTreeSet::new();
     let mut segments = BTreeSet::new();
@@ -232,14 +362,19 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
             segments.insert(seg);
             let at = linear(addr);
             if at >= image.code.len() {
-                return Err(format!("target {seg:04x}:{ip:04x} outside load module"));
+                error.get_or_insert(format!("target {seg:04x}:{ip:04x} outside load module"));
+                continue;
             }
             let i = match plan.code.entry(at) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
-                    e.insert(decode(&cs, &image.code, at).ok_or_else(|| {
-                        format!("invalid instruction at {seg:04x}:{ip:04x} ({at:x})")
-                    })?)
+                    let Some(i) = decode(&cs, &image.code, at) else {
+                        error.get_or_insert(format!(
+                            "invalid instruction at {seg:04x}:{ip:04x} ({at:x})"
+                        ));
+                        continue;
+                    };
+                    e.insert(i)
                 }
             };
             if i.ops
@@ -365,7 +500,7 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
             }
         }
         if pending.is_empty() {
-            return Ok(plan);
+            return Ok((plan, error));
         }
     }
 }
@@ -426,6 +561,46 @@ mod tests {
         assert_eq!(p.code[&2].opcode, Opcode::Fldcw);
         assert_eq!(p.code[&6].targets, [12]);
         assert_eq!(p.code[&10].targets, [13]);
+    }
+
+    #[test]
+    fn emulator_interrupts_decode_as_x87() {
+        let img = image(&[
+            0xcd, 0x39, 0x5e, 0xf8, // FSTP qword [bp-8]
+            0xcd, 0x3c, 0xdd, 0x1f, // FSTP qword es:[bx]
+            0xcd, 0x3c, 0x1d, 0x06, 0x34, 0x12, // FLD qword ds:[1234h]
+            0xcd, 0x3e, 0xf2, 0x90, 0xcd, 0x3d, 0xc3,
+        ]);
+        let p = direct_only(&img);
+        assert_eq!(
+            p.code.keys().copied().collect::<Vec<_>>(),
+            [0, 4, 8, 14, 18, 20]
+        );
+        let mem = |at: usize| match p.code[&at].ops[..] {
+            [Op::Mem { seg, width, .. }] => (seg, width),
+            _ => panic!(),
+        };
+        assert_eq!(mem(0), (Reg::SS, 8));
+        assert_eq!(mem(4), (Reg::ES, 8));
+        assert_eq!(mem(8), (Reg::DS, 8));
+        assert_eq!(p.code[&14].opcode, Opcode::Fshortcut);
+        assert_eq!(p.code[&18].opcode, Opcode::Wait);
+    }
+
+    #[test]
+    fn rejects_far_opcode_inside_previous_operand() {
+        // PUSH [4FEAh]; PUSH 1 (relocated); RET. EA 4F 68 01 00 is no jump.
+        let mut img = image(&[0xff, 0x36, 0xea, 0x4f, 0x68, 1, 0, 0xc3]);
+        img.relocs.insert(5);
+        img.code.resize(0x7000, 0xff);
+        // Reached or not, the operand must not contribute an entry.
+        let mut unreached = img.clone();
+        unreached.code.insert(0, 0xc3);
+        unreached.relocs = BTreeSet::from([6]);
+        assert_eq!(direct_only(&unreached).roots, BTreeSet::from([0]));
+        let p = direct_only(&img);
+        assert_eq!(p.roots, BTreeSet::from([0]));
+        assert_eq!(p.code.keys().copied().collect::<Vec<_>>(), [0, 4, 7]);
     }
 
     #[test]
