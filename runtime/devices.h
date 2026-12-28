@@ -9,6 +9,11 @@ int sound_irq(void);
 void devices_reset(void);
 /* Address of an IRET, as in the PC BIOS, for vectors without a handler. */
 enum { DUMMY_SEG = 0xf000, DUMMY_OFF = 0xff53 };
+/* Expanded memory manager entry point, below its page frame. */
+enum { EMS_SEG = 0xd000, EMS_OFF = 0x20 };
+#define EMS_DEVICE "EMMXXXX0"
+void ems_init(void);
+void ems_service(void);
 void mouse_init(void);
 int mouse_service(void);
 int mouse_overlay(uint16_t *value); /* text cell under the cursor, or -1 */

@@ -330,7 +330,8 @@ static void native_service(uint8_t n)
         if (mouse_service())
             return;
         break;
-    case 0x67: /* An IRET on systems with no EMS driver. */
+    case 0x67:
+        ems_service();
         return;
     }
     interrupt_error(n, "unsupported interrupt or function");
@@ -351,6 +352,7 @@ void dos_init(int argc, char **argv)
     SetMemAbsW(0x482, 0x3e);
     video_init();
     mouse_init();
+    ems_init();
     bios_refresh_ticks();
 }
 
@@ -380,6 +382,7 @@ static inline void service_return(uint8_t n)
 int dos_vector(void)
 {
     int service = !sregs[CS] && ip < 2 * AGAIN ? ip % AGAIN :
+                  sregs[CS] == EMS_SEG && ip == EMS_OFF ? 0x67 :
                   sregs[CS] == DUMMY_SEG && ip == DUMMY_OFF ? 0x28 : -1;
     if (service < 0)
         return 0;
@@ -397,13 +400,15 @@ void dos_interrupt(uint8_t n)
     PushWord(ip);
     IF = TF = 0;
     if (segment || offset >= 256) {
-        if (segment != DUMMY_SEG || offset != DUMMY_OFF) {
+        int ems = segment == EMS_SEG && offset == EMS_OFF;
+        if (!ems && (segment != DUMMY_SEG || offset != DUMMY_OFF)) {
             /* Translated guest handler owns this frame, including its IRET. */
             sregs[CS] = segment;
             ip = offset;
             return;
         }
-        offset = n == 0x33 ? n : 0x28; /* plain IRET; the mouse reports absence */
+        /* plain IRET; the mouse reports absence */
+        offset = ems ? 0x67 : n == 0x33 ? n : 0x28;
     }
 
     service_return(offset);

@@ -1,6 +1,7 @@
 /* INT 21h file services for one compiler process. */
 #define _POSIX_C_SOURCE 200809L
 #include "cpu.h"
+#include "devices.h"
 #include "vga.h"
 
 #include <errno.h>
@@ -9,6 +10,7 @@
 #include <stdbool.h>
 #include <sys/stat.h>
 #include "host.h"
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -77,6 +79,14 @@ static int open_file(uint8_t ah)
     }
     if (i == sizeof name)
         return 3;
+    if (!strcmp(name, EMS_DEVICE)) {
+        int fd = open(HOST_NULL_DEVICE, O_RDWR);
+        if (fd < 0)
+            return host_error();
+        handles[slot] = (struct handle){fd, 0x80c0, true};
+        wregs[AX] = slot;
+        return 0;
+    }
     /* Request write authorization even for a non-creating open. The
        compiler library drive is read-only. Only O_CREAT creates a file. */
     int error = dos_path(path, sizeof path, name, mode != 0);

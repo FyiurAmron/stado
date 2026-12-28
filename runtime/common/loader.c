@@ -229,6 +229,7 @@ int main(int argc, char **argv)
         char *args[] = {NULL, command_tail, NULL};
         load_current(2, args);
         mouse_init();
+        ems_init();
     }
     current->run();
 #endif

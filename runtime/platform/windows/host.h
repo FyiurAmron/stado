@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define HOST_NULL_DEVICE "NUL"
 #define HOST_OPEN_FLAGS O_BINARY
 
 void host_init(void);

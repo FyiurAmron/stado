@@ -489,15 +489,77 @@ static void vectors(void)
     wregs[AX] = 0x4300;
     dos_interrupt(0x2f); /* XMS */
     assert(wregs[AX] == 0x4300);
-    wregs[AX] = 0x4000;
-    dos_interrupt(0x67); /* EMS */
-    assert(wregs[AX] >> 8);
     wregs[AX] = 0x8800;
     dos_interrupt(0x15);
     assert(!wregs[AX] && !CF);
     wregs[AX] = 0xc000;
     dos_interrupt(0x15);
     assert(wregs[AX] >> 8 == 0x86 && CF);
+}
+
+static unsigned ems(unsigned ax, unsigned bx, unsigned dx)
+{
+    uint16_t sp = wregs[SP];
+    wregs[AX] = ax;
+    wregs[BX] = bx;
+    wregs[DX] = dx;
+    dos_interrupt(0x67);
+    assert(wregs[SP] == sp);
+    return wregs[AX] >> 8;
+}
+
+static void expanded(void)
+{
+    assert(!memcmp(mem + GetMemAbsW(4 * 0x67 + 2) * 16 + 10, "EMMXXXX0", 8));
+    assert(!ems(0x4000, 0, 0) && !ems(0x4600, 0, 0) && (wregs[AX] & 255) == 0x32);
+    assert(!ems(0x4100, 0, 0) && wregs[BX] == 0xe000);
+    assert(!ems(0x4200, 0, 0) && wregs[BX] == 512 && wregs[DX] == 512);
+    assert(ems(0x4300, 0, 0) == 0x89 && ems(0x4300, 513, 0) == 0x87);
+    assert(!ems(0x4300, 3, 0));
+    unsigned a = wregs[DX];
+    assert(a); /* zero is the system handle */
+    assert(!ems(0x4300, 509, 0));
+    unsigned b = wregs[DX];
+    assert(a != b && ems(0x4300, 1, 0) == 0x88);
+    assert(!ems(0x4c00, 0, b) && wregs[BX] == 509);
+    assert(ems(0x4400, 3, a) == 0x8a && ems(0x4404, 0, a) == 0x8b);
+    assert(ems(0x4400, 0, 60) == 0x83 && ems(0x5700, 0, 0) == 0x84);
+    /* The last page is usable. */
+    assert(!ems(0x4400, 508, b));
+    SetMemAbsW(0xe0000, 0x5a5a);
+    assert(!ems(0x4400, 0, b) && !GetMemAbsW(0xe0000));
+    assert(!ems(0x4400, 508, b) && GetMemAbsW(0xe0000) == 0x5a5a);
+    /* Contents survive a change of window, including the last byte. */
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(!ems(0x4400, i, a));
+        SetMemAbsW(0xe0000, 0x1111 * (i + 1));
+        mem[0xe3fff] = i;
+    }
+    assert(!ems(0x4401, 0, a) && !ems(0x4402, 1, a));
+    assert(GetMemAbsW(0xe4000) == 0x1111 && mem[0xe7fff] == 0);
+    assert(GetMemAbsW(0xe8000) == 0x2222 && mem[0xebfff] == 1);
+    assert(!ems(0x4700, 0, a) && ems(0x4700, 0, a) == 0x8d && ems(0x4500, 0, a) == 0x86);
+    /* One page in two windows: a write through either is kept. */
+    assert(!ems(0x4403, 0, a));
+    SetMemAbsW(0xec000, 0x9999);
+    assert(!ems(0x4400, 1, a) && GetMemAbsW(0xe4000) == 0x9999);
+    assert(!ems(0x4401, 0xffff, a) && GetMemAbsW(0xe4000) == 0xffff);
+    assert(!ems(0x4800, 0, a) && ems(0x4800, 0, a) == 0x8e);
+    assert(GetMemAbsW(0xe0000) == 0x3333 && GetMemAbsW(0xe4000) == 0x9999);
+    sregs[DS] = sregs[ES] = 0x3000;
+    wregs[SI] = wregs[DI] = 16;
+    assert(!ems(0x4e03, 0, 0) && (wregs[AX] & 255) == 8 && !ems(0x4e00, 0, 0));
+    assert(!ems(0x4400, 1, a) && !ems(0x4e01, 0, 0) && GetMemAbsW(0xe0000) == 0x3333);
+    assert(!ems(0x4d00, 0, 0) && wregs[BX] == 2 && GetMemAbsW(0x30012) == 3);
+    assert(!ems(0x4500, 0, a) && ems(0x4500, 0, a) == 0x83);
+    assert(GetMemAbsW(0xe0000) == 0xffff && !ems(0x4500, 0, b));
+    assert(!ems(0x4b00, 0, 0) && !wregs[BX] && !ems(0x4200, 0, 0) && wregs[BX] == 512);
+    /* Handles 1-254 are free to use, as 0 belongs to the system. */
+    for (unsigned i = 1; i < 255; ++i)
+        assert(!ems(0x4300, 1, 0) && wregs[DX] == i);
+    assert(ems(0x4300, 1, 0) == 0x85);
+    for (unsigned i = 1; i < 255; ++i)
+        assert(!ems(0x4500, 0, i));
 }
 
 static void video(void)
@@ -604,6 +666,7 @@ int main(void)
     strings();
     clocks();
     vectors();
+    expanded();
     video();
     ticks_chain();
     waits();

@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define HOST_NULL_DEVICE "/dev/null"
 #define HOST_OPEN_FLAGS (O_NOFOLLOW | O_NONBLOCK)
 static inline void host_init(void) {}
 static inline int host_clock(struct timespec *now)
