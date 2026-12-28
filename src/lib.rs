@@ -225,6 +225,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses the EXCEL executables"]
+    fn borland_2_startup() {
+        for (name, irq) in [("ex", true), ("register", false), ("upgrade", false)] {
+            let path = format!("corpus/ext/EXCEL/{name}.exe");
+            let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+            let mut plan = discover::discover(&image).unwrap();
+            seam::analyze(&image, &mut plan).unwrap();
+            verify::verify(&image, &plan).unwrap();
+            assert_eq!(plan.irq, irq);
+            // The startup patches its table walker. Its patches, the start
+            // and the patched comparison are seams.
+            let (walker, patches) = indirect::borland_walker(&image).unwrap();
+            for at in [walker, walker + 15, patches[0], patches[1]] {
+                assert!(plan.seams.contains_key(&at), "{name} {at:x}");
+            }
+            if irq {
+                // INT 1Ch and the INT 8 handler that plays speaker samples.
+                for at in [0x2939c, 0x2a749] {
+                    assert!(plan.roots.contains(&at), "{at:x}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn seam_takes_precedence_over_lowering() {
         let image = Image {
             code: vec![0x90],
