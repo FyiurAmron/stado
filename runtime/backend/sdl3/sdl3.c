@@ -2,6 +2,9 @@
 #include "backend.h"
 #include "host.h"
 #include <SDL3/SDL.h>
+#if SDL_MAJOR_VERSION != 3 || !SDL_VERSION_ATLEAST(3, 2, 0)
+#error "stado requires SDL >= 3.2 and < 4"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include "nuked/opl3.h"
@@ -401,9 +404,6 @@ static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, in
         bytes -= count * 2;
     }
 }
-
-int backend_midi_open(void) { return 0; }
-void backend_midi_send(uint32_t message) { (void)message; }
 
 int backend_audio(void)
 {

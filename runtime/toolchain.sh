@@ -24,23 +24,28 @@ flags=(-std=gnu11 -Werror=attributes "$opt" -iquote "$runtime"
 libs=()
 backend_flags=()
 implementation="$runtime/backend/console/$target.c"
-if [[ $backend == sys ]]; then
-    backend_flags+=(-DSTADO_SYS)
+if [[ $backend != mini ]]; then
+    if [[ $backend == sdl3 ]]; then
+        implementation="$runtime/backend/sdl3/sdl3.c"
+    else
+        backend_flags+=(-DSTADO_SYS)
+    fi
     if [[ $target == windows ]]; then
         libs=(-lwinmm)
+        if [[ $backend == sdl3 ]]; then libs+=(-lSDL3); fi
     else
-        backend_flags+=(-pthread)
-        libs=(-lasound -pthread)
-    fi
-fi
-if [[ $backend == sdl3 ]]; then
-    implementation="$runtime/backend/sdl3/sdl3.c"
-    if [[ $target == windows ]]; then
-        libs=(-lSDL3)
-    else
-        pkg-config --print-errors --exists 'sdl3 >= 3.2'
-        read -ra backend_flags <<< "$(pkg-config --cflags sdl3)"
-        read -ra libs <<< "$(pkg-config --libs sdl3)"
+        packages=('alsa >= 1.2' 'alsa < 2')
+        if [[ $backend == sdl3 ]]; then
+            packages+=('sdl3 >= 3.2' 'sdl3 < 4')
+        else
+            backend_flags+=(-pthread)
+            libs+=(-pthread)
+        fi
+        pkg-config --print-errors --exists "${packages[@]}"
+        read -ra cflags <<< "$(pkg-config --cflags "${packages[@]}")"
+        read -ra ldflags <<< "$(pkg-config --libs "${packages[@]}")"
+        backend_flags+=("${cflags[@]}")
+        libs+=("${ldflags[@]}")
     fi
 fi
 
@@ -49,6 +54,10 @@ build_runtime() {
     "$ar" rcs libstado-common.a ./*.o
     "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$implementation" -o backend.o
     local objects=(backend.o)
+    if [[ $backend != mini ]]; then
+        "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$runtime/platform/midi/$target.c" -o midi.o
+        objects+=(midi.o)
+    fi
     if [[ $backend == sdl3 ]]; then
         "$cc" "${flags[@]}" -c "$runtime/backend/sdl3/nuked/opl3.c" -o opl3.o
         objects+=(opl3.o)

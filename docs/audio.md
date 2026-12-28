@@ -9,6 +9,7 @@ opens on first use. If opening it fails, the sound cards appear absent.
 | --- | --- |
 | Sound Blaster | `220h`, IRQ 7, DMA 1, unsigned 8-bit mono PCM |
 | AdLib | `388h/389h`, OPL2, nine two-operator channels |
+| MPU-401 | `330h/331h`, UART output when `STADO_MIDI` is set |
 | Joystick | `201h`, X/Y, four active-low buttons |
 
 The SDL mixer combines PCM, FM and the PC speaker at 48 kHz. Sound Blaster
@@ -55,7 +56,11 @@ or a device named by `STADO_PCM`); Windows uses WinMM `waveOut` with
 the default mapper. Set `STADO_PCM=off` to disable PCM.
 The host must support the requested format or provide conversion.
 
-MIDI is off until `STADO_MIDI` selects a destination:
+## MIDI (`sys` and `sdl3`)
+
+Both backends use the same native MIDI output, independently of PCM,
+SDL audio initialization and window creation. MIDI is off until
+`STADO_MIDI` selects a destination:
 
 - Linux: ALSA sequencer `client:port` (see `aconnect -o`).
 - Windows: WinMM output number starting at zero, or `default` for
@@ -66,3 +71,18 @@ channel messages, including running status, and releases notes on reset,
 image replacement and normal exit. System messages, SysEx, MIDI input
 and intelligent mode are unsupported. The destination supplies the sound.
 Games that only write AdLib registers need `sdl3` for FM music.
+
+## Runner dependencies
+
+Direct dynamic imports for x86-64 builds with glibc and MinGW-w64:
+
+| Backend | Linux | Windows |
+| --- | --- | --- |
+| `mini` | `libc.so.6` | `KERNEL32.dll`, `msvcrt.dll` |
+| `sys` | `libc.so.6`, `libasound.so.2` | `KERNEL32.dll`, `msvcrt.dll`, `USER32.dll`, `WINMM.dll` |
+| `sdl3` | `libc.so.6`, `libasound.so.2`, `libSDL3.so.0` | `KERNEL32.dll`, `msvcrt.dll`, `WINMM.dll`, `SDL3.dll` |
+
+Older glibc versions may also link `libpthread` for `sys`. ALSA is a link
+dependency on Linux even when MIDI is disabled. `build.sh` copies `SDL3.dll`
+beside Windows SDL3 runners. Nuked OPL3 is statically linked. Capstone is
+only used by the translator; Cargo locks its version in `Cargo.lock`.

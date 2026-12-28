@@ -1,4 +1,4 @@
-/* Exercise console audio without a physical MIDI destination. */
+/* Exercise native PCM independently of MIDI. */
 #include "cpu.h"
 #include "backend.h"
 #include "devices.h"
@@ -17,46 +17,14 @@ const uint8_t tpc_image[] = {0};
 const size_t tpc_image_size = sizeof tpc_image;
 const uint16_t tpc_cs = TPC_LOAD, tpc_ss = TPC_LOAD, tpc_ip = 0, tpc_sp = 1024;
 
-static unsigned sent;
-static uint32_t events[8];
-int __real_backend_midi_open(void);
-int __wrap_backend_midi_open(void) { return 1; }
-void __wrap_backend_midi_send(uint32_t message)
-{
-    assert(sent < 8);
-    events[sent++] = message;
-}
-
-static void uart(void)
-{
-    assert(!__real_backend_midi_open()); /* no configured destination */
-    port_out(0x331, 0xff);
-    assert(!(port_in(0x331) & 0xc0) && port_in(0x330) == 0xfe);
-    assert((port_in(0x331) & 0xc0) == 0x80);
-    port_out(0x330, 0xc0);
-    port_out(0x330, 5);
-    assert(!sent);
-    port_out(0x331, 0x3f);
-    assert(port_in(0x330) == 0xfe);
-    const uint8_t data[] = {0xc2, 1, 2, 0xb2, 7, 0xf8, 63, 10, 64,
-                            0xf0, 1, 2, 0xf7, 7, 12};
-    for (unsigned i = 0; i < sizeof data; ++i)
-        port_out(0x330, data[i]);
-    assert(sent == 4 && events[0] == 0x01c2 && events[1] == 0x02c2);
-    assert(events[2] == 0x3f07b2 && events[3] == 0x400ab2);
-    devices_reset();
-    assert(sent == 6 && events[4] == 0x40b2 && events[5] == 0x7bb2);
-}
-
 void tpc_run(void)
 {
-    uart();
     assert(port_in(0x388) == 0xff && port_in(0x228) == 0xff);
     port_out(0x226, 1);
     port_out(0x226, 0);
     if (getenv("STADO_PCM") && !strcmp(getenv("STADO_PCM"), "off")) {
         assert(port_in(0x22a) == 0xff && port_in(0x22c) == 0xff);
-        puts("MPU-401 UART with PCM disabled passed");
+        puts("Disabled PCM passed");
         exit(0);
     }
     assert(port_in(0x22a) == 0xaa);
@@ -91,6 +59,6 @@ void tpc_run(void)
     assert(!backend_pcm_done());
     backend_pcm(NULL, 0, 0);
     assert(backend_pcm_done());
-    puts("Native PCM, IRQ7 and MPU-401 UART passed");
+    puts("Native PCM and IRQ7 passed");
     exit(0);
 }

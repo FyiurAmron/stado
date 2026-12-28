@@ -42,17 +42,16 @@ graphics modes or other hardware services will require additional support.
 
 ## Targets and backends
 
-| Target | Backend | Text output | PC speaker |
-| --- | --- | --- | --- |
-| Linux x64 | `mini` | ANSI terminal | None |
-| Win x64 | `mini` | Win32 console | None |
-| Linux x64 | `sys` | ANSI terminal | Console/bell |
-| Win x64 | `sys` | Win32 console | Bell |
-| Linux x64 | `sdl3` | SDL3 window | Square wave |
-| Win x64 | `sdl3` | SDL3 window | Square wave |
+| Target | Backend | Text output | PC speaker | PCM | MIDI |
+| --- | --- | --- | --- | --- | --- |
+| Linux x64 | `mini` | ANSI terminal | None | None | None |
+| Win x64 | `mini` | Win32 console | None | None | None |
+| Linux x64 | `sys` | ANSI terminal | Console/bell | ALSA | ALSA |
+| Win x64 | `sys` | Win32 console | Bell | WinMM | WinMM |
+| Linux x64 | `sdl3` | SDL3 window | Square wave | SDL3 | ALSA |
+| Win x64 | `sdl3` | SDL3 window | Square wave | SDL3 | WinMM |
 
-`sys` adds speaker support and native PCM and MIDI output via ALSA on Linux and
-WinMM on Windows. See [audio configuration](docs/audio.md).
+See [audio](docs/audio.md) configuration.
 
 The target and backend are selected at compile time. Generated C is independent
 of both. The runtime consists of a common library implementing DOS and BIOS
@@ -66,9 +65,13 @@ Clang or GCC 15+ with `musttail` support for actual recompilation.
 Additional requirements:
 
 - Windows target on Linux: MinGW-w64 GCC 15+ and binutils.
-- Linux `sys`: ALSA development files (`libasound`).
-- Linux `sdl3`: SDL3 3.2+ development files and `pkg-config`.
-- Windows `sdl3`: MinGW-w64 SDL3 headers, import library and DLL.
+- `mini`: no extra libraries.
+- Linux `sys` and `sdl3`: `pkg-config` and ALSA development files
+  (`libasound` >= 1.2, < 2). `sys` also uses POSIX threads.
+- Windows `sys` and `sdl3`: WinMM (included with MinGW-w64 and Windows).
+- `sdl3`: SDL >= 3.2, < 4. Use development files on Linux and matching
+  MinGW-w64 headers, import library and DLL on Windows. Nuked OPL3 1.8
+  is vendored at [267ec68](https://github.com/nukeykt/Nuked-OPL3/tree/267ec689abd2792469698a85bec1ebb4d57254ce).
 
 From the repository root, run:
 

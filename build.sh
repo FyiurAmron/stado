@@ -25,14 +25,10 @@ while [[ ${1:-} == --* ]]; do
         esac
         devices=false
         if [[ $backend == sdl3 ]]; then devices=true; fi
-        pcm=$devices
-        midi=false
-        if [[ $backend == sys ]]; then
-            pcm=true
-            midi=true
-        fi
+        audio=false
+        if [[ $backend != mini ]]; then audio=true; fi
         printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s,"joystick":%s,"midi":%s}\n' \
-            "$target" "$backend" "$video" "$sound" "$devices" "$pcm" "$devices" "$devices" "$midi"
+            "$target" "$backend" "$video" "$sound" "$devices" "$audio" "$devices" "$devices" "$audio"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage

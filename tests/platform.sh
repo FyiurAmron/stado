@@ -19,13 +19,18 @@ if [[ $target == windows ]]; then
     export WINEPREFIX="$here/build/tmp/wine-platform" WINEDEBUG=-all
     launcher=(timeout 60 wine)
 fi
+if [[ $backend != mini ]]; then
+    fixtures+=(midi)
+    unset STADO_MIDI
+    "$here/build.sh" --target "$target" --backend "$backend" --capabilities |
+        grep -q '"midi":true'
+fi
 if [[ $backend == mini ]]; then
     fixtures+=(mini)
     "$here/build.sh" --target "$target" --backend mini --capabilities |
         grep -q '"speaker":"none"'
 elif [[ $backend == sys ]]; then
     fixtures+=(sys)
-    unset STADO_MIDI
     export ALSA_CONFIG_PATH="$work/alsa.conf" STADO_PCM=default
     cat > "$ALSA_CONFIG_PATH" <<EOF
 pcm.null { type null }
@@ -40,7 +45,18 @@ elif [[ $backend == sdl3 ]]; then
 fi
 cd "$work"
 # Each backend implements exactly the backend.h entry points.
-nm -A -g --defined-only "libstado-$backend.a" | awk '/:backend.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
+nm -A -g --defined-only "libstado-$backend.a" | awk '/:(backend|midi)\.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
+nm -u "libstado-$backend.a" > imports
+if [[ $backend == mini ]]; then
+    if grep -E ' (ioctl|__imp_MessageBeep|__imp_midiOut.*|snd_.*)$' imports; then
+        echo "unexpected audio dependency in mini" >&2
+        exit 1
+    fi
+elif [[ $target == linux ]]; then
+    grep -q ' snd_seq_event_output_direct$' imports
+else
+    grep -q ' __imp_midiOutShortMsg$' imports
+fi
 diff -u - exports <<'EOF'
 backend_audio
 backend_cell
@@ -68,7 +84,7 @@ for fixture in "${fixtures[@]}"; do
         wrap=(-Wl,--wrap=__imp_GetFileAttributesA)
     elif [[ $fixture == sdl3 ]]; then
         wrap=(-Wl,--wrap=OPL3_GenerateResampled)
-    elif [[ $fixture == sys ]]; then
+    elif [[ $fixture == midi ]]; then
         wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
     fi
     "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
@@ -76,11 +92,6 @@ for fixture in "${fixtures[@]}"; do
     if [[ $fixture == mini ]]; then
         "${launcher[@]}" "./$runner" > transcript
         printf '\a' | cmp - transcript
-        nm -u libstado-mini.a > imports
-        if grep -E ' (ioctl|__imp_MessageBeep)$' imports; then
-            echo "unexpected speaker dependency in mini" >&2
-            exit 1
-        fi
         echo "Silent PIT, speaker port and console BEL passed"
     else
         "${launcher[@]}" "./$runner"
