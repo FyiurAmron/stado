@@ -3,6 +3,7 @@
 #include <errno.h>
 #include "host.h"
 #include "backend.h"
+#include "devices.h"
 #include "vga.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,9 +31,14 @@ static void put_byte(uint8_t n, uint8_t c)
 
 static int pending = EOF;
 
-/* DOS status on redirected stdin is always idle. */
+static int bios_key(int peek);
+
+/* DOS status on redirected stdin is always idle. Once the mouse is in use,
+   the backend separates its reports from keys. */
 static int key_ready(void)
 {
+    if (mouse_active())
+        return bios_key(1) != EOF;
     return pending != EOF || host_input_ready();
 }
 
@@ -41,6 +47,14 @@ static int read_key(void)
     if (pending != EOF) {
         int key = pending;
         pending = EOF;
+        return key;
+    }
+    if (mouse_active()) {
+        int key = bios_key(0);
+        if (key > 255 && !(key & 255)) {
+            pending = key >> 8;
+            key = 0;
+        }
         return key;
     }
     uint8_t c;
@@ -236,6 +250,10 @@ static void native_service(uint8_t n)
         if (wregs[AX] == 0x1680) /* release timeslice */
             return;
         break;
+    case 0x33:
+        if (mouse_service())
+            return;
+        break;
     }
     interrupt_error(n, "unsupported interrupt or function");
 }
@@ -250,6 +268,7 @@ void dos_init(int argc, char **argv)
     pending = EOF;
     SetMemAbsW(0x410, 0x21);
     video_init();
+    mouse_init();
     bios_refresh_ticks();
 }
 
@@ -268,7 +287,7 @@ void dos_interrupt(uint8_t n)
             ip = offset;
             return;
         }
-        offset = 0x28; /* plain IRET */
+        offset = n == 0x33 ? n : 0x28; /* plain IRET; the mouse reports absence */
     }
 
     native_service(offset);

@@ -12,6 +12,13 @@ const uint8_t tpc_image[] = {0};
 const size_t tpc_image_size = sizeof tpc_image;
 const uint16_t tpc_cs = TPC_LOAD, tpc_ss = TPC_LOAD, tpc_ip = 0, tpc_sp = 1024;
 
+/* No host mouse is needed to observe the driver's coordinate range. */
+int __wrap_backend_mouse(struct backend_mouse *state)
+{
+    (void)state;
+    return 1;
+}
+
 /* Capture frames in place of the backend. */
 static uint8_t shown[1024 * 768];
 static uint32_t colors[256];
@@ -26,6 +33,14 @@ void __wrap_backend_frame(const uint8_t *pixels, unsigned w, unsigned h,
         memcpy(shown, pixels, w * h);
         memcpy(colors, palette, sizeof colors);
     }
+}
+
+static uint16_t mouse(uint16_t function, unsigned result)
+{
+    wregs[CX] = wregs[DX] = 32767;
+    wregs[AX] = function;
+    dos_interrupt(0x33);
+    return wregs[result];
 }
 
 static void word(uint16_t port, uint8_t index, uint8_t value)
@@ -375,6 +390,9 @@ static void vesa(void)
         assert(wregs[AX] == 0x4f);
         bios(0x4f03);
         assert(wregs[BX] == modes[m].mode);
+        mouse(0, AX);
+        mouse(4, AX); /* clamps to the last pixel */
+        assert(mouse(3, CX) == w - 1 && mouse(3, DX) == h - 1);
         /* Switch banks through the far pointer from the mode block. */
         uint16_t segment = GetMemW(ES, 14), offset = GetMemW(ES, 12);
         sregs[ES] = 0xa000;
@@ -415,6 +433,9 @@ static void vesa(void)
     assert(wregs[AX] == 0x14f);
     bios(3);
     assert(!width && !vga_hook);
+    mouse(0, AX);
+    mouse(4, AX);
+    assert(mouse(3, CX) == 632 && mouse(3, DX) == 192);
 }
 
 static unsigned dos(uint16_t ax, uint16_t cx, uint16_t dx)

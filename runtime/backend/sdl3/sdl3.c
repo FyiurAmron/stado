@@ -256,6 +256,8 @@ void backend_cell(unsigned cell, uint16_t value)
     present(false);
 }
 
+#include "mouse.h"
+
 int backend_scan(void)
 {
     static const uint8_t set1[] = {
@@ -275,6 +277,7 @@ int backend_scan(void)
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             exit(0);
+        pointer_event(&event);
         if ((event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP) || event.key.repeat)
             continue;
         unsigned s = event.key.scancode;
@@ -314,6 +317,7 @@ int backend_key(int peek)
                 return EOF;
             fail("keyboard");
         }
+        pointer_event(&event);
         switch (event.type) {
         case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             exit(0);

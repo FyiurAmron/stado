@@ -6,8 +6,6 @@
 
 #define TPC_LOAD 0x1010u
 #define TPC_PSP 0x1000u
-/* Address of an IRET, as in the PC BIOS, for vectors without a handler. */
-enum { DUMMY_SEG = 0xf000, DUMMY_OFF = 0xff53 };
 
 extern const uint8_t tpc_image[];
 extern const size_t tpc_image_size;

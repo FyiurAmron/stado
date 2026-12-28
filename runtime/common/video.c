@@ -1,5 +1,6 @@
 #include "cpu.h"
 #include "backend.h"
+#include "devices.h"
 #include "vga.h"
 #include <stdio.h>
 
@@ -13,8 +14,13 @@ void video_present(void)
     unsigned width, height;
     const uint32_t *palette;
     uint8_t *pixels = vga_compose(&width, &height, &palette);
-    if (pixels)
-        backend_frame(pixels, width, height, palette);
+    if (!pixels)
+        return;
+    /* Unchained modes still report 13h. Tell the mouse what is shown. */
+    int standard = !vga.vesa_mode && width == GetMemAbsW(0x44a) * 8u &&
+                   height == (GetMemAbsB(0x484) + 1u) * GetMemAbsW(0x485);
+    mouse_display(standard ? 0 : width, standard ? 0 : height);
+    backend_frame(pixels, width, height, palette);
 }
 
 /* Present at most 70 times a second, from whichever poll comes first. */
@@ -111,6 +117,7 @@ static int set_mode(uint8_t al)
     if (mode == 3) {
         if (video_graphics())
             backend_frame(NULL, 0, 0, NULL);
+        mouse_display(0, 0);
         vga_mode(3);
         SetMemAbsB(0x449, 3);
         SetMemAbsW(0x44a, COLS);
@@ -130,6 +137,7 @@ static int set_mode(uint8_t al)
     for (unsigned i = 0; i < sizeof modes / sizeof *modes; ++i) {
         if (modes[i].mode != mode)
             continue;
+        mouse_display(0, 0);
         vga_mode(mode);
         if (!(al & 0x80))
             vga_clear();

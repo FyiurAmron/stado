@@ -1,5 +1,6 @@
 /* VBE 1.2 for the banked 8-bit modes, INT 10h AH=4Fh. */
 #include "cpu.h"
+#include "devices.h"
 #include "vga.h"
 #include <string.h>
 
@@ -102,6 +103,7 @@ static int set_mode(uint16_t request)
     SetMemAbsB(0x484, vga.height / 16 - 1);
     SetMemAbsW(0x485, 16);
     vga_font_vectors(16);
+    mouse_display(vga.width, vga.height); /* a driver reset may precede any frame */
     return 1;
 }
 

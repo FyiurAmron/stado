@@ -226,6 +226,7 @@ int main(int argc, char **argv)
         dta_off = 0x80;
         char *args[] = {NULL, command_tail, NULL};
         load_current(2, args);
+        mouse_init();
     }
     current->run();
 #endif

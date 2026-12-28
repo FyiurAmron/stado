@@ -52,7 +52,14 @@ void backend_tone(uint16_t divisor)
 }
 #endif
 
-int backend_key(int peek) { return host_bios_key(peek); }
+int backend_key(int peek)
+{
+#ifdef STADO_SYS
+    if (mouse.on)
+        return mouse_key(peek);
+#endif
+    return host_bios_key(peek);
+}
 int backend_scan(void) { return 0; }
 void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
                    const uint32_t *palette)

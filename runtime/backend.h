@@ -29,4 +29,15 @@ int backend_pcm_done(void);
 void backend_pcm_control(int paused, int muted);
 int backend_joystick(int16_t axes[2], uint8_t *buttons);
 
+/* Returns availability. NULL only asks, without side effects; the first
+   other call enables reporting. Each call consumes at most one button
+   change, so that a click between two polls is not lost. */
+struct backend_mouse {
+    int pointer;       /* set by the caller: leave the host pointer visible */
+    uint16_t x, y;     /* 0..65535 across the guest display */
+    int32_t dx, dy;    /* motion since the last call, same scale, unclamped */
+    uint8_t buttons;   /* bit 0 left, 1 right, 2 middle */
+};
+int backend_mouse(struct backend_mouse *state);
+
 #endif

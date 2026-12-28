@@ -27,8 +27,8 @@ while [[ ${1:-} == --* ]]; do
         if [[ $backend == sdl3 ]]; then devices=true; fi
         audio=false
         if [[ $backend != mini ]]; then audio=true; fi
-        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s,"joystick":%s,"midi":%s}\n' \
-            "$target" "$backend" "$video" "$sound" "$devices" "$audio" "$devices" "$devices" "$audio"
+        printf '{"target":"%s","backend":"%s","text":"80x25","video":"%s","speaker":"%s","graphics":%s,"sound_blaster":%s,"adlib":%s,"joystick":%s,"midi":%s,"mouse":%s}\n' \
+            "$target" "$backend" "$video" "$sound" "$devices" "$audio" "$devices" "$devices" "$audio" "$audio"
         exit 0
     fi
     [[ $# -ge 2 ]] || usage

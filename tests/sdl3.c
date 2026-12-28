@@ -177,6 +177,107 @@ static void frames(void)
     }
 }
 
+static void mouse_call(unsigned function)
+{
+    wregs[AX] = function;
+    dos_interrupt(0x33);
+}
+
+static void mouse_at(SDL_Window *window, float x, float y)
+{
+    SDL_Event event = {.motion = {.type = SDL_EVENT_MOUSE_MOTION}};
+    event.motion.windowID = SDL_GetWindowID(window);
+    event.motion.x = x;
+    event.motion.y = y;
+    assert(SDL_PushEvent(&event));
+}
+
+static void mouse_button(SDL_Window *window, float x, float y, int button, bool down)
+{
+    SDL_Event event = {.button = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN
+                                              : SDL_EVENT_MOUSE_BUTTON_UP}};
+    event.button.windowID = SDL_GetWindowID(window);
+    event.button.x = x;
+    event.button.y = y;
+    event.button.button = button;
+    event.button.down = down;
+    assert(SDL_PushEvent(&event));
+}
+
+/* Mode 13h fills a 4:3 area. Widen the window to add side bars. */
+static void pointer(void)
+{
+    int count;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    SDL_Window *window = windows[0];
+    SDL_free(windows);
+    assert(SDL_SetWindowSize(window, 1000, 600) && SDL_SyncWindow(window));
+    backend_frame(mem + 0xa0000, 320, 200, (const uint32_t[256]){0});
+    assert(SDL_CursorVisible());
+    mouse_call(0);
+    assert(wregs[AX] == 0xffff && wregs[BX] == 3 && !SDL_CursorVisible());
+    mouse_at(window, 500, 300);
+    mouse_call(0x0b);
+    mouse_at(window, 100, 0); /* left edge of the picture */
+    mouse_call(3);
+    assert(!wregs[CX] && !wregs[DX] && !wregs[BX]);
+    mouse_call(0x0b);
+    assert((int16_t)wregs[CX] == -160 && (int16_t)wregs[DX] == -100);
+    mouse_at(window, 500, 300);
+    mouse_call(3);
+    assert(wregs[CX] == 320 && wregs[DX] == 100);
+    mouse_at(window, 990, 599); /* in the right bar */
+    mouse_call(3);
+    assert(wregs[CX] == 638 && wregs[DX] == 199);
+    /* A keyboard poll must not swallow a click, nor the mouse a key. */
+    mouse_button(window, 500, 300, SDL_BUTTON_RIGHT, true);
+    mouse_button(window, 500, 300, SDL_BUTTON_RIGHT, false);
+    SDL_Event arrow = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_UP}};
+    assert(SDL_PushEvent(&arrow));
+    mouse_button(window, 500, 300, SDL_BUTTON_LEFT, true);
+    mouse_call(3);
+    assert(wregs[BX] == 2 && wregs[CX] == 320);
+    assert(backend_scan() == 0x48 && !backend_scan());
+    mouse_call(3);
+    assert(!wregs[BX]);
+    mouse_call(3);
+    assert(wregs[BX] == 1);
+    mouse_call(1); /* no graphics cursor: the host pointer stands in */
+    mouse_call(3);
+    assert(SDL_CursorVisible());
+    mouse_call(2);
+    mouse_call(3);
+    assert(!SDL_CursorVisible());
+}
+
+/* Relative mode passes motion on after the position reaches an edge. */
+static void grabbed(void)
+{
+    int count, total = 0;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    SDL_Event event = {.motion = {.type = SDL_EVENT_MOUSE_MOTION}};
+    event.motion.windowID = SDL_GetWindowID(windows[0]);
+    SDL_free(windows);
+    wregs[AX] = 0x13;
+    dos_interrupt(0x10);
+    backend_frame(mem + 0xa0000, 320, 200, (const uint32_t[256]){0});
+    mouse_call(0);
+    mouse_call(0x0b);
+    assert(!wregs[CX] && !wregs[DX]);
+    for (int i = 0; i < 1000; ++i) {
+        event.motion.xrel = 1;
+        assert(SDL_PushEvent(&event));
+        mouse_call(0x0b);
+        total += (int16_t)wregs[CX];
+    }
+    /* The window is 1280x600 around a 320x240 picture. */
+    assert(total >= 398 && total <= 400);
+    mouse_call(3);
+    assert(wregs[CX] == 638 && wregs[DX] == 100);
+    puts("Grabbed mouse passed");
+    exit(0);
+}
+
 static int key(int peek)
 {
     wregs[AX] = peek << 8;
@@ -195,6 +296,8 @@ void tpc_run(void)
     assert(windows && count == 1 && SDL_GetRenderer(windows[0]));
     SDL_free(windows);
     assert(key(1) == -1);
+    if (getenv("STADO_MOUSE_GRAB"))
+        grabbed();
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};
     text.text.text = "X\xc5\x81";
     assert(SDL_PushEvent(&text));
@@ -224,6 +327,7 @@ void tpc_run(void)
         fprintf(stderr, "Unexpected scan codes: %x %x\n", down, up);
     assert(down == 0x48 && up == 0xc8);
     frames();
+    pointer();
     wregs[AX] = 3;
     dos_interrupt(0x10);
     assert(mem[0x449] == 3);
@@ -236,6 +340,6 @@ void tpc_run(void)
     adlib();
     sound_blaster();
     joystick();
-    puts("SDL3 display, keyboard, speaker, AdLib, Sound Blaster and joystick passed");
+    puts("SDL3 display, keyboard, speaker, AdLib, Sound Blaster, joystick and mouse passed");
     exit(0);
 }

@@ -31,16 +31,16 @@ with the relevant details.
 
 ## Targets and backends
 
-| Target | Backend | Text output | Graphics | PC speaker | PCM | MIDI |
-| --- | --- | --- | --- | --- | --- | --- |
-| Linux x64 | `mini` | ANSI terminal | None | None | None | None |
-| Win x64 | `mini` | Win32 console | None | None | None | None |
-| Linux x64 | `sys` | ANSI terminal | None | Console/bell | ALSA | ALSA |
-| Win x64 | `sys` | Win32 console | None | Bell | WinMM | WinMM |
-| Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Square wave | SDL3 | ALSA |
-| Win x64 | `sdl3` | SDL3 window | VGA+VBE | Square wave | SDL3 | WinMM |
+| Target | Backend | Text output | Graphics | Mouse | PC speaker | PCM | MIDI |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | `mini` | ANSI terminal | None | None | None | None | None |
+| Win x64 | `mini` | Win32 console | None | None | None | None | None |
+| Linux x64 | `sys` | ANSI terminal | None | Terminal | Console/bell | ALSA | ALSA |
+| Win x64 | `sys` | Win32 console | None | Console | Bell | WinMM | WinMM |
+| Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | ALSA |
+| Win x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | WinMM |
 
-See [audio](docs/audio.md) and [video](docs/video.md) configuration.
+See [audio](docs/audio.md), [mouse](docs/mouse.md) and [video](docs/video.md) configuration.
 
 The target and backend are selected at compile time. Generated C is independent
 of both. The runtime consists of a common library implementing DOS and BIOS

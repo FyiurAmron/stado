@@ -9,11 +9,14 @@ int backend_joystick(int16_t axes[2], uint8_t *buttons)
 
 #if defined(STADO_SYS) && defined(_WIN32)
 #include "../sys/winmm.h"
+#include "../sys/mouse_windows.h"
 #elif defined(STADO_SYS)
 #include "../sys/alsa.h"
+#include "../sys/mouse_linux.h"
 #else
 void backend_tone(uint16_t divisor) { (void)divisor; }
 int backend_audio(void) { return 0; }
+int backend_mouse(struct backend_mouse *state) { (void)state; return 0; }
 int backend_midi_open(void) { return 0; }
 void backend_midi_send(uint32_t message) { (void)message; }
 void backend_pcm(const uint8_t *data, unsigned length, unsigned rate)

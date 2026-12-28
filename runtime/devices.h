@@ -7,6 +7,13 @@ uint8_t device_read(uint16_t port);
 void device_write(uint16_t port, uint8_t value);
 int sound_irq(void);
 void devices_reset(void);
+/* Address of an IRET, as in the PC BIOS, for vectors without a handler. */
+enum { DUMMY_SEG = 0xf000, DUMMY_OFF = 0xff53 };
+void mouse_init(void);
+int mouse_service(void);
+int mouse_active(void); /* the guest has called the driver */
+/* Displayed pixels, for modes BIOS does not describe. Zero: BIOS mode. */
+void mouse_display(unsigned width, unsigned height);
 void midi_reset(void);
 uint8_t midi_read(uint16_t port);
 void midi_write(uint16_t port, uint8_t value);

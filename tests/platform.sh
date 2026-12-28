@@ -13,7 +13,7 @@ work=$(mktemp -d "$here/build/tmp/platform.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
 runtime/build.sh "$target" "$backend" "$work"
-fixtures=(files vga)
+fixtures=(files vga mouse)
 launcher=(timeout 10)
 if [[ $target == windows ]]; then
     export WINEPREFIX="$here/build/tmp/wine-platform" WINEDEBUG=-all
@@ -23,14 +23,14 @@ if [[ $backend != mini ]]; then
     fixtures+=(midi)
     unset STADO_MIDI
     "$here/build.sh" --target "$target" --backend "$backend" --capabilities |
-        grep -q '"midi":true'
+        grep -q '"midi":true,"mouse":true'
 fi
 if [[ $backend == mini ]]; then
     fixtures+=(mini)
     "$here/build.sh" --target "$target" --backend mini --capabilities |
-        grep -q '"speaker":"none"'
+        grep -q '"speaker":"none".*"mouse":false'
 elif [[ $backend == sys ]]; then
-    fixtures+=(sys)
+    fixtures+=(sys mouse_tty)
     export ALSA_CONFIG_PATH="$work/alsa.conf" STADO_PCM=default
     cat > "$ALSA_CONFIG_PATH" <<EOF
 pcm.null { type null }
@@ -67,6 +67,7 @@ backend_joystick
 backend_key
 backend_midi_open
 backend_midi_send
+backend_mouse
 backend_opl
 backend_pcm
 backend_pcm_control
@@ -87,16 +88,23 @@ for fixture in "${fixtures[@]}"; do
     elif [[ $fixture == midi ]]; then
         wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
     elif [[ $fixture == vga ]]; then
-        wrap=(-Wl,--wrap=backend_frame)
+        wrap=(-Wl,--wrap=backend_frame,--wrap=backend_mouse)
+    elif [[ $fixture == mouse ]]; then
+        wrap=(-Wl,--wrap=backend_mouse,--wrap=backend_cell,--wrap=backend_cursor)
     fi
     "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
         "${wrap[@]}" libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
-    if [[ $fixture == mini ]]; then
+    if [[ $fixture == mouse_tty && $target == linux ]]; then
+        python3 -B "$here/tests/mouse_tty.py" "./$runner"
+    elif [[ $fixture == mini ]]; then
         "${launcher[@]}" "./$runner" > transcript
         printf '\a' | cmp - transcript
         echo "Silent PIT, speaker port and console BEL passed"
     else
         "${launcher[@]}" "./$runner"
+    fi
+    if [[ $fixture == sdl3 ]]; then
+        STADO_MOUSE_GRAB=1 "${launcher[@]}" "./$runner"
     fi
     if [[ $fixture == sys ]]; then
         STADO_PCM=off "${launcher[@]}" "./$runner"
