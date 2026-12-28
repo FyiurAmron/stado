@@ -327,11 +327,18 @@ fn source(i: &Insn, lane: Lane) -> Source {
     let destinations = if m == Opcode::Xchg { 2 } else { 1 };
     for (idx, op) in i.ops.iter().take(destinations).enumerate() {
         let Op::Reg(name) = op else { continue };
-        let Lane(dst, mask) = register(*name);
+        let low = match *name {
+            Reg::EAX => Reg::AX,
+            Reg::ECX => Reg::CX,
+            Reg::EDX => Reg::DX,
+            Reg::EBX => Reg::BX,
+            name => name,
+        };
+        let Lane(dst, mask) = register(low);
         if lane.0 != dst || lane.1 & mask == 0 {
             continue;
         }
-        if lane.1 & mask != lane.1 {
+        if lane.1 & mask != lane.1 || low != *name {
             return Source::Unknown;
         }
         let rhs = i.ops.get(1 - idx);
@@ -431,11 +438,27 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
         {
             plan.seams.insert(at,"uint16_t off = GetMemW(DS, wregs[BX]), seg = GetMemW(DS, wregs[BX]+2); if (!seg && off == 8) { bios_refresh_ticks(); do_popf(); } else { PushWord(sregs[CS]); PushWord(ip); sregs[CS] = seg; ip = off; }".into());
         }
-        // int86x builds PUSH BP; INT n; POP BP; RETF on the stack. Only
-        // handle callers with the same constant vector and ordinary INT ABI.
+        // PUSHF before an indirect far call: the callee returns with IRET, so
+        // this chains to a saved vector. The dispatcher knows all installed
+        // handlers and the synthetic BIOS vectors.
+        if i.opcode == Opcode::Lcall
+            && matches!(i.ops.as_slice(), [Op::Mem { .. }])
+            && plan
+                .code
+                .get(&(at.wrapping_sub(1)))
+                .is_some_and(|p| p.opcode == Opcode::Pushf)
+            && !plan.indirect.contains_key(&at)
+            && !plan.seams.contains_key(&at)
+        {
+            let body = crate::lower::lower(&crate::reloc::patch(image, i)?);
+            plan.seams.extend(body.map(|body| (at, body)));
+        }
+        // int86x builds PUSH BP; INT n; POP BP; RETF on the stack. Some
+        // versions clear CF before the call.
+        let entry = 92 + usize::from(d[..at].ends_with(&[0xf8]));
         if i.bytes == [0xff, 0x5e, 0xfc]
-            && at >= 92
-            && d[at - 92..].starts_with(&[
+            && at >= 93
+            && d[at - entry..].starts_with(&[
                 0x55, 0x8b, 0xec, 0x83, 0xec, 14, 0x56, 0x57, 0x1e, 0x8d, 0x4e, 0xf2, 0x89, 0x4e,
                 0xfc, 0x8c, 0x56, 0xfe, 0xc6, 0x46, 0xf2, 0x55, 0xc6, 0x46, 0xf3, 0xcd, 0x8b, 0x46,
                 6, 0x88, 0x46, 0xf4, 0xc7, 0x46, 0xf5, 0x5d, 0xcb,
@@ -444,15 +467,20 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
             let vectors: BTreeSet<_> = plan
                 .code
                 .values()
-                .filter(|j| j.targets.contains(&(at - 92)))
+                .filter(|j| j.targets.contains(&(at - entry)))
                 .map(|j| match &d[..j.at] {
                     [.., 0xb8, n, 0, 0x50] if !matches!(n, 0x25 | 0x26) => Some(*n),
                     _ => None,
                 })
                 .collect();
-            if let [Some(n)] = vectors.into_iter().collect::<Vec<_>>().as_slice() {
-                plan.seams.insert(at, format!("dos_interrupt({n});"));
-            }
+            let body = match vectors.into_iter().collect::<Vec<_>>().as_slice() {
+                [Some(n)] => format!("dos_interrupt({n});"),
+                // The vector is the first argument. The stub saves BP, which
+                // some BIOS services change.
+                _ => "uint16_t bp = wregs[BP]; dos_interrupt(GetMemB(SS, bp + 6)); wregs[BP] = bp;"
+                    .into(),
+            };
+            plan.seams.insert(at, body);
         }
     }
     // Borland passes far pointers to the filename and DOS command tail.
@@ -650,5 +678,39 @@ mod tests {
         assert!(sites(&image, &plan).unwrap().is_empty());
         let (image, plan) = decode(&[0xa1, 0x6c, 0, 0xc3]);
         assert!(sites(&image, &plan).unwrap().is_empty());
+    }
+
+    #[test]
+    fn int86x_dispatches_its_vector_argument() {
+        // MOV AX,vector; PUSH AX; CALL int86x; POP AX; RET. The body builds
+        // PUSH BP; INT n; POP BP; RETF on its stack.
+        let entry = 8;
+        let mut code = vec![0xb8, 0x10, 0, 0x50, 0xe8, 1, 0, 0xc3];
+        code.extend([
+            0x55, 0x8b, 0xec, 0x83, 0xec, 14, 0x56, 0x57, 0x1e, 0x8d, 0x4e, 0xf2, 0x89, 0x4e, 0xfc,
+            0x8c, 0x56, 0xfe, 0xc6, 0x46, 0xf2, 0x55, 0xc6, 0x46, 0xf3, 0xcd, 0x8b, 0x46, 6, 0x88,
+            0x46, 0xf4, 0xc7, 0x46, 0xf5, 0x5d, 0xcb,
+        ]);
+        code.resize(entry + 92, 0x90);
+        code.extend([0xf8, 0xff, 0x5e, 0xfc, 0xcb]); // CLC; CALL FAR [bp-4]
+        let (image, mut plan) = decode(&code);
+        analyze(&image, &mut plan).unwrap();
+        assert_eq!(plan.seams[&(entry + 93)], "dos_interrupt(16);");
+        // PUSH [bp+6]: only the run-time argument names the vector.
+        code[..4].copy_from_slice(&[0x90, 0xff, 0x76, 6]);
+        let (image, mut plan) = decode(&code);
+        analyze(&image, &mut plan).unwrap();
+        assert!(plan.seams[&(entry + 93)].contains("dos_interrupt(GetMemB(SS, bp + 6))"));
+    }
+
+    #[test]
+    fn pushf_far_call_chains_to_a_saved_vector() {
+        let (image, mut plan) = decode(&[0x9c, 0xff, 0x1e, 0x34, 0x12, 0xcf]);
+        analyze(&image, &mut plan).unwrap();
+        assert!(plan.seams[&1].contains("dest_cs = GetMemAbsW(ptr + 2)"));
+        crate::verify::verify(&image, &plan).unwrap();
+        let (image, mut plan) = decode(&[0xff, 0x1e, 0x34, 0x12, 0xcf]);
+        analyze(&image, &mut plan).unwrap();
+        assert!(plan.seams.is_empty());
     }
 }

@@ -27,7 +27,7 @@ fn far_transfer(call: bool, ops: &[Op]) -> Option<String> {
     Some(format!("{target} {save}ip = dest_ip; sregs[CS] = dest_cs;"))
 }
 
-fn string_op(i: &Insn) -> Option<String> {
+pub(crate) fn string_op(i: &Insn) -> Option<String> {
     let seg = match i.prefixes.segment {
         Reg::Absent => "DS",
         reg => operand::segment(reg)?,
@@ -50,19 +50,26 @@ fn string_op(i: &Insn) -> Option<String> {
 
 fn dword(op: &Op) -> Option<&'static str> {
     let Op::Reg(r) = op else { return None };
-    Some(match *r {
-        Reg::EAX => "AX",
-        Reg::EBX => "BX",
-        Reg::ECX => "CX",
-        Reg::EDX => "DX",
-        _ => return None,
-    })
+    crate::i386::register(*r)
 }
 
 fn port(op: &Op) -> Option<String> {
     match op {
         Op::Imm(
-            n @ (2 | 3 | 0x0a..=0x0c | 0x20 | 0x21 | 0x40 | 0x42 | 0x43 | 0x60 | 0x61 | 0x83),
+            n @ (2
+            | 3
+            | 0x0a..=0x0c
+            | 0x20
+            | 0x21
+            | 0x40
+            | 0x42
+            | 0x43
+            | 0x60
+            | 0x61
+            | 0x83
+            | 0xa0
+            | 0xa1
+            | 0xf0),
         ) => Some(n.to_string()),
         Op::Reg(r) if *r == Reg::DX => Some("wregs[DX]".into()),
         _ => None,
@@ -85,7 +92,7 @@ pub fn lower_image(i: &Insn, x87: bool) -> Option<String> {
         return None;
     }
     if i.prefixes.operand == Size::Dword {
-        return lower_dword(i);
+        return lower_dword(i).or_else(|| crate::i386::lower(i));
     }
     if x87 {
         if let Some(code) = fpu::lower(i) {
@@ -95,6 +102,7 @@ pub fn lower_image(i: &Insn, x87: bool) -> Option<String> {
     if let Some(code) = crate::data_transfer::lower(i)
         .or_else(|| crate::alu::lower(i))
         .or_else(|| crate::branch::lower(i))
+        .or_else(|| crate::i386::lower(i))
     {
         return Some(code);
     }
@@ -104,6 +112,9 @@ pub fn lower_image(i: &Insn, x87: bool) -> Option<String> {
         }
         (Opcode::Out, [Op::Reg(Reg::DX), Op::Reg(Reg::AX)]) => {
             "port_out(wregs[DX], (uint8_t)wregs[AX]); port_out(wregs[DX]+1, wregs[AX] >> 8);".into()
+        }
+        (Opcode::In, [Op::Reg(Reg::AX), Op::Reg(Reg::DX)]) => {
+            "uint8_t low = port_in(wregs[DX]); wregs[AX] = low | port_in(wregs[DX]+1) << 8;".into()
         }
         (Opcode::In, [Op::Reg(r), p]) if *r == Reg::AL => {
             format!("SetModRMRegB(0, port_in({}));", port(p)?)
@@ -232,6 +243,5 @@ mod tests {
         for probe in [&[0xdb, 0xe3][..], &[0xd9, 0x3f], &[0x9b]] {
             assert_eq!(emit(probe).unwrap(), "{ /* no x87 */ }");
         }
-        assert!(emit(&[0x66, 0x90]).is_none());
     }
 }

@@ -1,6 +1,7 @@
 //! Static recursive descent in the unrelocated load module. Decode once per
 //! byte offset but propagate edges once per CS:IP: aliases can wrap differently.
 
+use crate::vectors;
 use crate::{Code, Image, Insn, Op, Opcode, Plan, Reg};
 use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
@@ -106,7 +107,13 @@ fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
             let arch = detail.arch_detail();
             let pointer = matches!(
                 opcode,
-                Opcode::Les | Opcode::Lds | Opcode::Lcall | Opcode::Ljmp
+                Opcode::Les
+                    | Opcode::Lds
+                    | Opcode::Lfs
+                    | Opcode::Lgs
+                    | Opcode::Lss
+                    | Opcode::Lcall
+                    | Opcode::Ljmp
             );
             arch.x86()?
                 .operands()
@@ -141,6 +148,9 @@ fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
 }
 
 pub(crate) fn direct(i: &Insn, next: Address) -> Option<Address> {
+    if i.prefixes.operand == crate::Size::Dword {
+        return None; // EIP displacements and 48-bit pointers
+    }
     match (i.opcode, i.ops.as_slice()) {
         (Opcode::Lcall | Opcode::Ljmp, [Op::Imm(s), Op::Imm(p)]) => Some((*s as u16, *p as u16)),
         (m, [Op::Imm(d)]) if m.conditional() || m == Opcode::Jmp || m == Opcode::Call => {
@@ -409,6 +419,11 @@ fn walk_from(
             }
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             if let Some(target) = direct(i, next) {
+                if let Some((vector, handler)) = vectors::installs(image, i, target) {
+                    plan.irq |= vectors::irq(vector);
+                    plan.roots.insert(linear(handler));
+                    pending.push(handler);
+                }
                 if i.opcode == Opcode::Call {
                     let callee = image.code.get(linear(target)..).unwrap_or_default();
                     let prior = &image.code[..at];
@@ -470,11 +485,15 @@ fn walk_from(
                 pending.push(next);
             }
             // DOS set-vector: mov dx,handler; push cs; pop ds; mov ax,25xxh; int 21h.
+            // Borland loads AX first.
             if i.bytes == [0xcd, 0x21] {
                 if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, vector, 0x25]
-                | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, vector, 0x25] = &image.code[..at]
+                | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, vector, 0x25]
+                | [.., 0xb8, vector, 0x25, 0x0e, 0x1f, 0xba, a, b]
+                | [.., 0xb8, vector, 0x25, 0x8c, 0xca, 0x8e, 0xda, 0xba, a, b] =
+                    &image.code[..at]
                 {
-                    plan.irq |= matches!(vector, 8 | 9 | 15 | 0x1c);
+                    plan.irq |= vectors::irq(*vector);
                     let handler = (seg, u16::from_le_bytes([*a, *b]));
                     plan.roots.insert(linear(handler));
                     pending.push(handler);

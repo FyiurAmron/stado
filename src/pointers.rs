@@ -548,14 +548,14 @@ mod tests {
     }
 
     #[test]
-    fn generated_code_and_chained_vectors_stay_unresolved() {
+    fn generated_code_and_misaligned_chains_stay_unresolved() {
         let blocks: &[(usize, &[u8])] = &[(0x100, FUNCTION), (DS + 0x20, &[0, 1, 0, 0])];
         for body in [
             // mov [bp-2],ss; call far [bp-4]
             &[
                 0x55, 0x8b, 0xec, 0x8c, 0x56, 0xfe, 0xff, 0x5e, 0xfc, 0x5d, 0xcb,
             ][..],
-            &[0x9c, 0xff, 0x1e, 0x10, 0, 0xcb], // pushf; call far [10]
+            // Not a chain: PUSHF must directly precede the call.
             &[0x9c, 0x50, 0xff, 0x1e, 0x10, 0, 0x58, 0xcf], // ...; pop ax; iret
         ] {
             let error = check(&image(body, blocks, &[DS + 0x22])).unwrap_err();

@@ -7,6 +7,7 @@ uint16_t dta_seg = TPC_PSP, dta_off = 0x80;
 static uint16_t current_psp = TPC_PSP;
 static uint8_t strategy;
 static uint8_t check_break = 1;
+static uint8_t verify_writes;
 
 /* All arena addresses are data segments. The preceding paragraph holds
    the DOS MCB: marker, owner PSP (zero means free), and paragraph count.
@@ -200,6 +201,17 @@ int dos_system(uint8_t ah)
     case 0x2b:
     case 0x2d:
         SetModRMRegB(0, 0xff); /* No host clock changes. */
+        break;
+    case 0x0d: /* flush disk buffers */
+        break;
+    case 0x2e:
+        verify_writes = al & 1;
+        break;
+    case 0x54:
+        SetModRMRegB(0, verify_writes);
+        break;
+    case 0x4d: /* no child process has run */
+        wregs[AX] = 0;
         break;
     case 0x2f:
         sregs[ES] = dta_seg;

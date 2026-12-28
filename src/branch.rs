@@ -2,6 +2,15 @@
 
 use crate::{operand, Insn, Op, Opcode};
 
+/// Conditions in encoding order, shared by Jcc and SETcc.
+pub fn condition_code(byte: u8) -> &'static str {
+    use Opcode::*;
+    let order = [
+        Jo, Jno, Jb, Jae, Je, Jne, Jbe, Ja, Js, Jns, Jp, Jnp, Jl, Jge, Jle, Jg,
+    ];
+    condition(order[usize::from(byte & 15)]).unwrap()
+}
+
 fn condition(opcode: Opcode) -> Option<&'static str> {
     Some(match opcode {
         Opcode::Jo => "OF",

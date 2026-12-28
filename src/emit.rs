@@ -1,7 +1,7 @@
 //! Emit ordinary C translation units. Each guest block has its own function;
 //! even edges crossing object files can be direct sibling jumps.
 
-use crate::{lower, reloc, Image, Insn, Op, Plan};
+use crate::{lower, reloc, Image, Insn, Op, Opcode, Plan};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
@@ -164,14 +164,27 @@ fn emit_block(
     Ok(())
 }
 
-fn dispatch(starts: &BTreeSet<usize>, entry: usize, x87: bool, vga: bool) -> String {
+// Interrupt handlers pass control to a saved vector with PUSHF and a far
+// call, a far jump or RETF. That vector can be a synthetic BIOS address.
+fn chains_vectors(plan: &Plan) -> bool {
+    plan.irq
+        || plan.code.values().any(|i| {
+            i.opcode == Opcode::Lcall
+                && matches!(i.ops.as_slice(), [Op::Mem { .. }])
+                && plan
+                    .code
+                    .get(&i.at.wrapping_sub(1))
+                    .is_some_and(|p| p.opcode == Opcode::Pushf)
+        })
+}
+
+fn dispatch(starts: &BTreeSet<usize>, entry: usize, chains: bool, x87: bool, vga: bool) -> String {
     let mut out = HEADER.to_owned();
     if x87 {
         out.push_str(X87);
     }
-    // Tell the runtime that planes are reachable, and accept far calls to
-    // the native VBE window function.
-    let miss = if vga {
+    if vga {
+        // Tell the runtime that planes are reachable.
         out.push_str(
             "#include \"vga.h\"
 
@@ -179,16 +192,7 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
 
 ",
         );
-        "{
-        if (vesa_call()) {
-            __attribute__((musttail)) return tpc_dispatch();
-        }
-        tpc_trap(\"unknown indirect destination\", at);
-    }"
-    } else {
-        "
-        tpc_trap(\"unknown indirect destination\", at);"
-    };
+    }
     for at in starts {
         writeln!(out, "extern void b_{at:x}(void);").unwrap();
     }
@@ -202,15 +206,26 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
 void tpc_dispatch(void)
 {
     unsigned at = (sregs[CS] - TPC_LOAD) * 16u + ip;
-    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])",
+",
     );
-    if vga {
-        out.push(' ');
+    // VGA images also accept far calls to the native VBE window function.
+    let vesa = if vga { " && !vesa_call()" } else { "" };
+    out.push_str(&if chains || vga {
+        "    while (at >= sizeof blocks / sizeof blocks[0] || !blocks[at]) {
+        if (!dos_vector()VESA)
+            tpc_trap(\"unknown indirect destination\", at);
+        at = (sregs[CS] - TPC_LOAD) * 16u + ip;
     }
-    out.push_str(miss);
+"
+        .replace("VESA", vesa)
+    } else {
+        "    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])
+        tpc_trap(\"unknown indirect destination\", at);
+"
+        .to_owned()
+    });
     out.push_str(
-        "
-    __attribute__((musttail)) return blocks[at]();
+        "    __attribute__((musttail)) return blocks[at]();
 }
 
 void tpc_run(void)
@@ -271,10 +286,18 @@ pub(crate) fn emit_named(
         write(&out.join("symbols.h"), names)?;
     }
     if plan.code.values().any(|i| {
-        i.opcode == crate::Opcode::Mov
+        i.opcode == Opcode::Mov
             && matches!(i.ops.as_slice(), [Op::Mem { .. }, Op::Imm(seg)] if *seg as u16==0xb800)
     }) {
         header.push_str("#define STADO_VIDEO_BYTES 1\n");
+    }
+    // CPU probes toggle flags above bit 11. Other programs see a 286 there.
+    if plan
+        .code
+        .values()
+        .any(|i| matches!(i.opcode, Opcode::Pushfd | Opcode::Popfd))
+    {
+        header.push_str("#define STADO_EFLAGS 1\n");
     }
     let vga = crate::vga::hooks_memory(&plan.code);
     if vga {
@@ -293,7 +316,7 @@ pub(crate) fn emit_named(
     }
     write(
         &out.join("blocks_dispatch.c"),
-        dispatch(&starts, entry, plan.x87, vga),
+        dispatch(&starts, entry, chains_vectors(plan), plan.x87, vga),
     )
 }
 
@@ -356,14 +379,21 @@ mod tests {
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(c.contains("return b_3();"));
         assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, false);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, false, false);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
         assert!(table.contains("return b_0();"));
-        assert!(!table.contains("vga"));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, true);
+        assert!(!table.contains("dos_vector") && !table.contains("vga"));
+        // PUSHF; CALL FAR [bx] can reach a default interrupt vector.
+        assert!(!chains_vectors(&plan));
+        let (_, plan) = fixture(&[0x9c, 0xff, 0x1f, 0xcf]);
+        assert!(chains_vectors(&plan));
+        let table = dispatch(&BTreeSet::from([0]), 0, true, false, false);
+        assert!(table.contains("if (!dos_vector())"));
+        assert!(!table.contains("vesa_call"));
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, true, false, true);
         assert!(table.contains("vga_hooked_image = 1;"));
-        assert!(table.contains("if (vesa_call()) {"));
+        assert!(table.contains("if (!dos_vector() && !vesa_call())"));
     }
 
     #[test]

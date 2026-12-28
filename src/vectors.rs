@@ -1,0 +1,161 @@
+//! Interrupt handlers installed through Borland's setvect(). Their far
+//! addresses are call arguments, so no decoded transfer names them.
+
+use crate::discover::{linear, Address};
+use crate::{Image, Insn, Opcode};
+
+/// Vectors raised by the PIC, or by the BIOS timer handler.
+pub fn irq(n: u8) -> bool {
+    matches!(n, 8..=15 | 0x1c | 0x70..=0x77)
+}
+
+// Borland setvect(int, void interrupt (*)()): PUSH BP; MOV BP,SP; save
+// SI/DI; MOV AH,25h; MOV AL,[bp+n]; PUSH DS; LDS DX,[bp+n+2]; INT 21h.
+fn setvect(d: &[u8], entry: usize) -> bool {
+    let Some([0x55, 0x8b, 0xec, body @ ..]) = d.get(entry..) else {
+        return false;
+    };
+    let body = body.strip_prefix(&[0x56, 0x57]).unwrap_or(body);
+    matches!(body, [0xb4, 0x25, 0x8a, 0x46, n @ (4 | 6), 0x1e, 0xc5, 0x56, p, 0xcd, 0x21, 0x1f, ..]
+        if *p == n + 2)
+}
+
+// The call and any MOV AX,vector before it can be the tail shared by
+// several branches, each of which has already pushed its handler address.
+// `pushed` tells whether the bytes before `end` include PUSH AX.
+fn setvect_args(image: &Image, end: usize, pushed: bool) -> Option<(u8, Address)> {
+    let d = &image.code;
+    let word = |at: usize| u16::from_le_bytes([d[at], d[at + 1]]);
+    let (vector, end) = match (&d[..end], pushed) {
+        ([.., 0xb8, n, 0, 0x50], true) => (*n, end - 4),
+        ([.., 0xb8, n, 0], false) => (*n, end - 3),
+        ([.., 0x33, 0xc0, 0x50], true) => (0, end - 3),
+        ([.., 0x68, n, 0], true) => (*n, end - 3),
+        ([.., 0x6a, n], true) => (*n, end - 2),
+        _ => return None,
+    };
+    // The segment must be a relocated immediate.
+    let (seg, off) = match &d[..end] {
+        [.., 0xb8, _, _, 0x50, 0xb8, _, _, 0x50] => (end - 7, end - 3),
+        [.., 0x68, _, _, 0x68, _, _] => (end - 5, end - 2),
+        _ => return None,
+    };
+    let handler = (word(seg), word(off));
+    (image.relocs.contains(&seg) && linear(handler) < d.len()).then_some((vector, handler))
+}
+
+// Return the vector and handler that a CALL, or a JMP to a shared call
+// tail, installs through setvect().
+pub fn installs(image: &Image, i: &Insn, target: Address) -> Option<(u8, Address)> {
+    let d = &image.code;
+    let far = |at: usize| {
+        let &[0x9a, a, b, c, e] = d.get(at..at + 5)? else {
+            return None;
+        };
+        let addr = (u16::from_le_bytes([c, e]), u16::from_le_bytes([a, b]));
+        image.relocs.contains(&(at + 3)).then_some(linear(addr))
+    };
+    match i.opcode {
+        Opcode::Lcall if setvect(d, linear(target)) => setvect_args(image, i.at, true),
+        Opcode::Call if setvect(d, linear(target)) => {
+            let end = i.at - usize::from(d[..i.at].ends_with(&[0x0e]));
+            let end = end - usize::from(d[..end].ends_with(&[0x90]));
+            setvect_args(image, end, true)
+        }
+        Opcode::Jmp => {
+            let tail = linear(target);
+            let callee = match d.get(tail..)? {
+                [0x50, 0x9a, ..] => far(tail + 1)?,
+                [0x50, 0x0e, 0xe8, a, b, ..] | [0x50, 0x90, 0x0e, 0xe8, a, b, ..] => {
+                    let len = if d[tail + 1] == 0x0e { 5 } else { 6 };
+                    let ip = target.1.wrapping_add(len);
+                    let ip = ip.wrapping_add(u16::from_le_bytes([*a, *b]));
+                    linear((target.0, ip))
+                }
+                _ => return None,
+            };
+            if !setvect(d, callee) {
+                return None;
+            }
+            setvect_args(image, i.at, false)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discover::discover;
+
+    fn image(bytes: &[u8]) -> Image {
+        Image {
+            code: bytes.to_vec(),
+            cs: 0,
+            ip: 0,
+            relocs: Default::default(),
+        }
+    }
+
+    // PUSH BP; MOV BP,SP; PUSH SI; PUSH DI; MOV AH,25h; MOV AL,[bp+6];
+    // PUSH DS; LDS DX,[bp+8]; INT 21h; POP DS; POP DI; POP SI; POP BP; RETF
+    const SETVECT: [u8; 21] = [
+        0x55, 0x8b, 0xec, 0x56, 0x57, 0xb4, 0x25, 0x8a, 0x46, 6, 0x1e, 0xc5, 0x56, 8, 0xcd, 0x21,
+        0x1f, 0x5f, 0x5e, 0x5d, 0xcb,
+    ];
+
+    #[test]
+    fn far_setvect_installs_a_relocated_handler() {
+        // PUSH seg; PUSH 1; PUSH vector; CALL FAR 1:0010; RET; handler at 4:1.
+        let mut code = vec![0x68, 4, 0, 0x68, 1, 0, 0x6a, 8, 0x9a, 0x10, 0, 1, 0, 0xc3];
+        code.resize(32, 0x90);
+        code.extend(SETVECT);
+        code.resize(64, 0x90);
+        code.extend([0xff, 0xcf]);
+        let mut img = image(&code);
+        img.relocs.extend([1, 11]);
+        let p = discover(&img).unwrap();
+        assert!(p.irq && p.roots.contains(&65));
+        assert_eq!(p.code[&65].opcode, Opcode::Iret);
+        img.code[7] = 0x23;
+        let p = discover(&img).unwrap();
+        assert!(!p.irq && p.roots.contains(&65));
+        // Without a relocation the pushed segment is not a load address.
+        img.relocs.remove(&1);
+        assert!(!discover(&img).unwrap().roots.contains(&65));
+    }
+
+    #[test]
+    fn shared_setvect_tail_keeps_each_branch_argument() {
+        // JE second; push 0:30h, vector 0; JMP tail; second: push 0:31h,
+        // vector 9; tail: PUSH AX; NOP; PUSH CS; CALL setvect; RET
+        let mut code = vec![0x74, 13];
+        for (handler, vector) in [(0x30, 0), (0x31, 9)] {
+            code.extend([0xb8, 0, 0, 0x50, 0xb8, handler, 0, 0x50, 0xb8, vector, 0]);
+            if vector == 0 {
+                code.extend([0xeb, 11]);
+            }
+        }
+        assert_eq!(code.len(), 26);
+        code.extend([0x50, 0x90, 0x0e, 0xe8, 0x22, 0, 0xc3]);
+        code.resize(0x30, 0x90);
+        code.extend([0xcf, 0xcf]);
+        code.resize(0x42, 0x90);
+        code.extend(SETVECT);
+        let mut img = image(&code);
+        img.relocs.extend([3, 16]);
+        let p = discover(&img).unwrap();
+        assert!(p.irq);
+        assert!(p.roots.contains(&0x30) && p.roots.contains(&0x31));
+    }
+
+    #[test]
+    fn borland_startup_sets_divide_vector_before_loading_its_address() {
+        // MOV AX,2500h; MOV DX,CS; MOV DS,DX; MOV DX,0Dh; INT 21h; RET; IRET
+        let img = image(&[
+            0xb8, 0, 0x25, 0x8c, 0xca, 0x8e, 0xda, 0xba, 13, 0, 0xcd, 0x21, 0xc3, 0xcf,
+        ]);
+        let p = discover(&img).unwrap();
+        assert!(p.roots.contains(&13) && !p.irq);
+    }
+}

@@ -82,7 +82,13 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
         | Opcode::Rol
         | Opcode::Ror
         | Opcode::Rcl
-        | Opcode::Rcr => i.ops.first().is_some_and(cs_mem),
+        | Opcode::Rcr
+        | Opcode::Shld
+        | Opcode::Shrd
+        | Opcode::Bts
+        | Opcode::Btr
+        | Opcode::Btc
+        | Opcode::Setcc => i.ops.first().is_some_and(cs_mem),
         _ => crate::fpu::stores(i) && i.ops.iter().any(cs_mem),
     }
 }

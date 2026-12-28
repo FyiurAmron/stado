@@ -47,6 +47,8 @@ pub fn segment(reg: Reg) -> Option<&'static str> {
         Reg::CS => "CS",
         Reg::SS => "SS",
         Reg::DS => "DS",
+        Reg::FS => "FS",
+        Reg::GS => "GS",
         _ => return None,
     })
 }
@@ -65,6 +67,8 @@ fn word_reg(reg: Reg) -> Option<&'static str> {
         Reg::CS => "sregs[CS]",
         Reg::SS => "sregs[SS]",
         Reg::DS => "sregs[DS]",
+        Reg::FS => "sregs[FS]",
+        Reg::GS => "sregs[GS]",
         _ => return None,
     })
 }
@@ -207,7 +211,7 @@ mod tests {
     fn unsupported_operands_decline() {
         for op in [
             Op::Reg(Reg::EAX),
-            mem(Reg::FS, Reg::BX, Reg::Absent, 1),
+            mem(Reg::Other(0), Reg::BX, Reg::Absent, 1),
             mem(Reg::DS, Reg::SP, Reg::Absent, 2),
             mem(Reg::SS, Reg::BP, Reg::BX, 2),
             mem(Reg::DS, Reg::SI, Reg::Absent, 4),

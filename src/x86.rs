@@ -34,6 +34,7 @@ registers! {
     ES => X86_REG_ES, CS => X86_REG_CS, SS => X86_REG_SS, DS => X86_REG_DS,
     FS => X86_REG_FS, GS => X86_REG_GS,
     EAX => X86_REG_EAX, ECX => X86_REG_ECX, EDX => X86_REG_EDX, EBX => X86_REG_EBX,
+    ESP => X86_REG_ESP, EBP => X86_REG_EBP, ESI => X86_REG_ESI, EDI => X86_REG_EDI,
 }
 
 macro_rules! opcodes {
@@ -43,6 +44,14 @@ macro_rules! opcodes {
             Invalid,
             /// Borland INT 3Eh emulator function; the operand is its number.
             Fshortcut,
+            /// The condition is the low nibble of the opcode byte.
+            Setcc,
+            // Capstone shares some of these IDs with SSE instructions.
+            Movsd,
+            Cmpsd,
+            Stosd,
+            Lodsd,
+            Scasd,
             $($op,)*
             Other(X86Insn),
         }
@@ -52,6 +61,12 @@ macro_rules! opcodes {
                 match self {
                     Self::Invalid => "invalid",
                     Self::Fshortcut => "fshortcut",
+                    Self::Setcc => "setcc",
+                    Self::Movsd => "movsd",
+                    Self::Cmpsd => "cmpsd",
+                    Self::Stosd => "stosd",
+                    Self::Lodsd => "lodsd",
+                    Self::Scasd => "scasd",
                     $(Self::$op => $text,)*
                     Self::Other(_) => "unsupported",
                 }
@@ -70,6 +85,8 @@ macro_rules! opcodes {
 opcodes! {
     Aaa => X86_INS_AAA "aaa", Aas => X86_INS_AAS "aas",
     Adc => X86_INS_ADC "adc", Add => X86_INS_ADD "add", And => X86_INS_AND "and",
+    Bsf => X86_INS_BSF "bsf", Bsr => X86_INS_BSR "bsr", Bt => X86_INS_BT "bt",
+    Btc => X86_INS_BTC "btc", Btr => X86_INS_BTR "btr", Bts => X86_INS_BTS "bts",
     Call => X86_INS_CALL "call", Cbw => X86_INS_CBW "cbw", Cdq => X86_INS_CDQ "cdq",
     Clc => X86_INS_CLC "clc", Cld => X86_INS_CLD "cld", Cli => X86_INS_CLI "cli",
     Cmc => X86_INS_CMC "cmc", Cmp => X86_INS_CMP "cmp",
@@ -124,13 +141,17 @@ opcodes! {
     Jns => X86_INS_JNS "jns", Jo => X86_INS_JO "jo", Jp => X86_INS_JP "jp",
     Js => X86_INS_JS "js", Lahf => X86_INS_LAHF "lahf", Lcall => X86_INS_LCALL "lcall",
     Lds => X86_INS_LDS "lds", Lea => X86_INS_LEA "lea", Leave => X86_INS_LEAVE "leave",
+    Lfs => X86_INS_LFS "lfs", Lgs => X86_INS_LGS "lgs", Lss => X86_INS_LSS "lss",
     Les => X86_INS_LES "les", Ljmp => X86_INS_LJMP "ljmp",
     Lodsb => X86_INS_LODSB "lodsb", Lodsw => X86_INS_LODSW "lodsw",
     Loop => X86_INS_LOOP "loop", Loope => X86_INS_LOOPE "loope", Loopne => X86_INS_LOOPNE "loopne",
     Mov => X86_INS_MOV "mov", Movsb => X86_INS_MOVSB "movsb", Movsw => X86_INS_MOVSW "movsw",
+    Movsx => X86_INS_MOVSX "movsx", Movzx => X86_INS_MOVZX "movzx",
     Mul => X86_INS_MUL "mul", Neg => X86_INS_NEG "neg", Nop => X86_INS_NOP "nop",
     Not => X86_INS_NOT "not", Or => X86_INS_OR "or", Out => X86_INS_OUT "out",
     Pop => X86_INS_POP "pop", Popaw => X86_INS_POPAW "popaw", Popf => X86_INS_POPF "popf",
+    Popal => X86_INS_POPAL "popal", Popfd => X86_INS_POPFD "popfd",
+    Pushal => X86_INS_PUSHAL "pushal", Pushfd => X86_INS_PUSHFD "pushfd",
     Push => X86_INS_PUSH "push", Pushaw => X86_INS_PUSHAW "pushaw", Pushf => X86_INS_PUSHF "pushf",
     Rcl => X86_INS_RCL "rcl", Rcr => X86_INS_RCR "rcr", Ret => X86_INS_RET "ret",
     Retf => X86_INS_RETF "retf", Rol => X86_INS_ROL "rol", Ror => X86_INS_ROR "ror",
@@ -178,7 +199,7 @@ impl Opcode {
             || self.conditional()
             || self.is_call()
             || self.is_interrupt()
-            || self == Self::Popf
+            || matches!(self, Self::Popf | Self::Popfd)
     }
 
     pub fn is_jcc(self) -> bool {
@@ -213,8 +234,14 @@ impl Opcode {
         use Opcode::*;
         matches!(
             self,
-            Movsb | Movsw | Stosb | Stosw | Lodsb | Lodsw | Cmpsb | Cmpsw | Scasb | Scasw
-        )
+            Movsb | Movsw | Movsd | Stosb | Stosw | Stosd | Lodsb | Lodsw | Lodsd
+        ) || self.compares()
+    }
+
+    /// REP on these strings also tests ZF.
+    fn compares(self) -> bool {
+        use Opcode::*;
+        matches!(self, Cmpsb | Cmpsw | Cmpsd | Scasb | Scasw | Scasd)
     }
 }
 
@@ -281,9 +308,15 @@ pub(crate) fn decode(id: InsnId, bytes: &[u8]) -> Option<(Opcode, Prefixes, &[u8
         (0x98, Size::Dword) => Cwde,
         (0x99, Size::Word) => Cwd,
         (0x99, Size::Dword) => Cdq,
+        (0xa5, Size::Dword) => Movsd,
+        (0xa7, Size::Dword) => Cmpsd,
+        (0xab, Size::Dword) => Stosd,
+        (0xad, Size::Dword) => Lodsd,
+        (0xaf, Size::Dword) => Scasd,
+        (0x0f, _) if matches!(body, [_, 0x90..=0x9f, ..]) => Setcc,
         _ => Opcode::from_id(id),
     };
-    if p.repeat == Repeat::Rep && matches!(opcode, Cmpsb | Cmpsw | Scasb | Scasw) {
+    if p.repeat == Repeat::Rep && opcode.compares() {
         p.repeat = Repeat::Repe;
     }
     Some((opcode, p, body))

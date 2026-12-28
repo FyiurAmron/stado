@@ -13,6 +13,7 @@ mod decode;
 pub mod discover;
 pub mod emit;
 mod fpu;
+mod i386;
 mod image;
 pub mod indirect;
 mod linked;
@@ -23,6 +24,7 @@ mod operand;
 mod pointers;
 pub mod reloc;
 pub mod seam;
+mod vectors;
 pub mod verify;
 mod vga;
 mod x86;
@@ -188,6 +190,14 @@ mod tests {
         let image = mz::parse(&fs::read(path).unwrap()).unwrap();
         let mut plan = discover::discover(&image).unwrap();
         seam::analyze(&image, &mut plan).unwrap();
+        // setvect() installs the keyboard, timer and Ctrl-C handlers.
+        assert!(plan.irq);
+        for at in [0x15e6, 0x21b96, 0x3b0a0] {
+            assert!(plan.roots.contains(&at), "{at:x}");
+        }
+        for at in [0x371a, 0x21c78] {
+            assert!(plan.seams.contains_key(&at), "{at:x}");
+        }
         let mut slots = std::collections::BTreeSet::new();
         for (&at, i) in &plan.code {
             if !(i.opcode.is_call() || i.opcode.is_jump())
@@ -198,10 +208,7 @@ mod tests {
                 continue;
             }
             let Some(targets) = plan.indirect.get(&at) else {
-                // int86x calls INT and RETF assembled on the stack.
-                let int86x = [0x1f, 7, 0xf8, 0xff, 0x5e, 0xfc];
-                assert!(image.code[at - 3..].starts_with(&int86x), "{at:x}: {i:?}");
-                continue;
+                panic!("{at:x}: {i:?}");
             };
             assert!(targets.iter().all(|t| plan.code.contains_key(t)), "{at:x}");
             if let [0xff, 0x1e, 0x94..=0xbc, 0xeb] = i.bytes.as_slice() {

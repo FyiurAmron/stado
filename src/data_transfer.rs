@@ -3,8 +3,8 @@
 use crate::operand::{address, read, width, write};
 use crate::{Insn, Op, Opcode, Reg};
 
-fn segment(op: &Op) -> bool {
-    matches!(op, Op::Reg(r) if matches!(*r, Reg::CS | Reg::DS | Reg::ES | Reg::SS))
+pub(crate) fn segment(op: &Op) -> bool {
+    matches!(op, Op::Reg(r) if crate::operand::segment(*r).is_some())
 }
 
 fn writable(op: &Op) -> bool {
@@ -59,11 +59,19 @@ pub fn lower(i: &Insn) -> Option<String> {
         }
         (Opcode::Xchg, [a, b]) => exchange(a, b)?,
         (
-            name @ (Opcode::Lea | Opcode::Lds | Opcode::Les),
+            name @ (Opcode::Lea
+            | Opcode::Lds
+            | Opcode::Les
+            | Opcode::Lfs
+            | Opcode::Lgs
+            | Opcode::Lss),
             [dst @ Op::Reg(_), src @ Op::Mem { .. }],
         ) if width(dst)? == 2 && !segment(dst) => match name {
             Opcode::Lea => write(dst, &address(src)?)?,
             Opcode::Lds => far_load(dst, src, "DS")?,
+            Opcode::Lfs => far_load(dst, src, "FS")?,
+            Opcode::Lgs => far_load(dst, src, "GS")?,
+            Opcode::Lss => far_load(dst, src, "SS")?,
             _ => far_load(dst, src, "ES")?,
         },
         // On 286 and later, PUSH SP saves SP before the decrement.

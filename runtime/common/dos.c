@@ -74,9 +74,12 @@ static int bios_key(int peek)
     static int after_cr;
     if (pending != EOF)
         return peek ? pending : read_key();
+    int key = bios_buffer(peek);
+    if (key != EOF)
+        return key;
     if (!peek)
         video_present(); /* the read may block */
-    int key = backend_key(peek);
+    key = backend_key(peek);
     if (key == EOF)
         return EOF;
     if (after_cr && key == '\n')
@@ -141,8 +144,20 @@ static void dos_service(void)
             put_byte(0x21, c);
         }
         interrupt_error(0x21, "unterminated DOS string");
+    case 0x0c:
+        pending = EOF;
+        while (bios_buffer(0) != EOF)
+            ;
+        ah = wregs[AX];
+        if (ah == 1 || (ah >= 6 && ah <= 8)) {
+            SetModRMRegB(32, ah);
+            dos_service();
+            SetModRMRegB(32, 0x0c);
+        }
+        return;
     case 0x0b:
-        SetModRMRegB(0, (video_graphics() ? bios_key(1) != EOF : key_ready()) ? 0xff : 0);
+        SetModRMRegB(0, (video_graphics() ? bios_key(1) != EOF :
+                         bios_buffer(1) != EOF || key_ready()) ? 0xff : 0);
         return;
     default:
         if (!dos_files(ah) && !dos_paths(ah) && !dos_system(ah))
@@ -189,14 +204,34 @@ static void bios_clock(uint8_t ah)
     }
 }
 
+/* Handlers installed by the guest can chain to these default services. */
 static void native_service(uint8_t n)
 {
     uint8_t ah = wregs[AX] >> 8;
     switch (n) {
-    case 8:
-        bios_refresh_ticks();
+    case 0x05: /* print screen */
+    case 0x1b: /* Ctrl-Break */
+    case 0x1c: /* user timer tick */
         return;
-    case 0x1c:
+    case 0x08:
+        bios_refresh_ticks();
+        port_out(0x20, 0x20);
+        return;
+    case 0x09:
+        bios_keyboard();
+        port_out(0x20, 0x20);
+        return;
+    case 0x15:
+        if (ah == 0x86) /* wait */
+            break;
+        /* No extended memory, PS/2 or APM services. */
+        CF = 1;
+        if (ah == 0x88) {
+            CF = 0;
+            wregs[AX] = 0;
+        } else {
+            SetModRMRegB(32, 0x86);
+        }
         return;
     case 0x10:
         if (ah == 0x0e) {
@@ -226,10 +261,14 @@ static void native_service(uint8_t n)
             wregs[AX] = ZF ? 0 : key;
             return;
         }
-        if (ah == 2) {
+        if (ah == 2 || ah == 0x12) {
             SetModRMRegB(0, GetMemAbsB(0x417));
+            if (ah == 0x12)
+                SetModRMRegB(32, GetMemAbsB(0x418));
             return;
         }
+        if (ah == 3) /* typematic rate */
+            return;
         break;
     case 0x1a:
         bios_clock(ah);
@@ -237,6 +276,7 @@ static void native_service(uint8_t n)
     case 0x19:
     case 0x20:
     case 0x22:
+    case 0x23: /* default Ctrl-C action */
         exit(0);
     case 0x21:
         dos_service();
@@ -247,13 +287,17 @@ static void native_service(uint8_t n)
         put_byte(n, wregs[AX]);
         return;
     case 0x2f:
-        if (wregs[AX] == 0x1680) /* release timeslice */
+        /* Unclaimed installation checks return with AX unchanged. For
+           AL=0 (including XMS, 4300h) that means "not installed". */
+        if (!(wregs[AX] & 255) || wregs[AX] == 0x1680 || wregs[AX] == 0x1687)
             return;
         break;
     case 0x33:
         if (mouse_service())
             return;
         break;
+    case 0x67: /* An IRET on systems with no EMS driver. */
+        return;
     }
     interrupt_error(n, "unsupported interrupt or function");
 }
@@ -266,17 +310,51 @@ void dos_init(int argc, char **argv)
     /* loader.c initialized the IVT and conventional memory size before
        copying the default termination vectors into the PSP. */
     pending = EOF;
-    SetMemAbsW(0x410, 0x21);
+    SetMemAbsW(0x410, 0x1021); /* diskette, 80-column color, game port */
+    SetMemAbsW(0x41a, 0x1e); /* empty keyboard buffer */
+    SetMemAbsW(0x41c, 0x1e);
+    SetMemAbsW(0x480, 0x1e);
+    SetMemAbsW(0x482, 0x3e);
     video_init();
     mouse_init();
     bios_refresh_ticks();
+}
+
+/* The stack holds an interrupt frame. Run a default service and return
+   to the interrupted code. */
+static inline void service_return(uint8_t n)
+{
+    native_service(n);
+    /* Only carry and zero are service results. Restore the other flags
+       from the caller's saved word, including IF, TF and direction. */
+    uint16_t saved = GetMemW(SS, wregs[SP] + 4);
+    SetMemW(SS, wregs[SP] + 4, (saved & ~0x41u) | (CompressFlags() & 0x41u));
+    ip = PopWord();
+    sregs[CS] = PopWord();
+    do_popf();
+    /* The timer service ends by calling the user tick handler. */
+    if (n == 8 && GetMemAbsW(4 * 0x1c + 2))
+        dos_interrupt(0x1c);
+}
+
+/* Guest code can chain to a default vector by far call, jump or return.
+   Return zero if CS:IP is not one of the addresses set by the loader. */
+int dos_vector(void)
+{
+    int service = !sregs[CS] && ip < 256 ? ip :
+                  sregs[CS] == DUMMY_SEG && ip == DUMMY_OFF ? 0x28 : -1;
+    if (service < 0)
+        return 0;
+    IF = TF = 0;
+    service_return(service);
+    return 1;
 }
 
 void dos_interrupt(uint8_t n)
 {
     uint16_t offset = GetMemAbsW(n * 4u);
     uint16_t segment = GetMemAbsW(n * 4u + 2);
-    PushWord(CompressFlags());
+    PushWord(CompressFlags() | flags_high);
     PushWord(sregs[CS]);
     PushWord(ip);
     IF = TF = 0;
@@ -290,15 +368,5 @@ void dos_interrupt(uint8_t n)
         offset = n == 0x33 ? n : 0x28; /* plain IRET; the mouse reports absence */
     }
 
-    native_service(offset);
-    /* Only carry and zero are service results. Restore the other flags
-       from the caller's saved word, including IF, TF and direction. */
-    uint16_t saved = GetMemW(SS, wregs[SP] + 4);
-    SetMemW(SS, wregs[SP] + 4, (saved & ~0x41u) | (CompressFlags() & 0x41u));
-    ip = PopWord();
-    sregs[CS] = PopWord();
-    do_popf();
-    /* The timer service ends by calling the user tick handler. */
-    if (offset == 8 && GetMemAbsW(4 * 0x1c + 2))
-        dos_interrupt(0x1c);
+    service_return(offset);
 }

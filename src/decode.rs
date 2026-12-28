@@ -54,7 +54,13 @@ fn decode(cs: &Capstone, data: &[u8], ip: u16, out: &mut Insn) -> Option<()> {
             let arch = detail.arch_detail();
             let pointer = matches!(
                 opcode,
-                Opcode::Les | Opcode::Lds | Opcode::Lcall | Opcode::Ljmp
+                Opcode::Les
+                    | Opcode::Lds
+                    | Opcode::Lfs
+                    | Opcode::Lgs
+                    | Opcode::Lss
+                    | Opcode::Lcall
+                    | Opcode::Ljmp
             );
             arch.x86()?
                 .operands()

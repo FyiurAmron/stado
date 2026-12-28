@@ -8,8 +8,8 @@
 #include <string.h>
 
 uint8_t mem[1 << 20];
-uint16_t wregs[8], sregs[4], ip;
-uint16_t high_words[4];
+uint16_t wregs[8], sregs[6], ip;
+uint16_t high_words[8], flags_high;
 int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 static jmp_buf trapped;
 static char trap_reason[64];

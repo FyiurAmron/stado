@@ -8,8 +8,8 @@
 #include <time.h>
 
 uint8_t mem[1 << 20];
-uint16_t wregs[8], sregs[4], ip;
-uint16_t high_words[4];
+uint16_t wregs[8], sregs[6], ip;
+uint16_t high_words[8], flags_high;
 int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 
 static void cpu(void)
@@ -386,6 +386,106 @@ static void clocks(void)
     assert(mem[0x46b] == 0xbb && mem[0x471] == 0xcc);
 }
 
+/* Borland's processor test, as translated with STADO_EFLAGS. */
+static void identity(void)
+{
+    sregs[SS] = 0x2000;
+    wregs[SP] = 0x100;
+    ExpandFlags(0);
+    flags_high = 0;
+    PushWord(0xf000);
+    ExpandFlags(PopWord());
+    flags_high = 0x7000;
+    PushLong(CompressFlags() | flags_high);
+    assert(PopLong() == 0x7002); /* neither an 8086 nor a 286 */
+    set32(SP, 0x12340100);
+    for (unsigned r = 0; r < 8; ++r)
+        if (r != SP)
+            set32(r, 0x10001000u * r + 7);
+    i_pushal();
+    assert(wregs[SP] == 0xe0 && GetMemL(SS, 0xec) == 0x12340100);
+    for (unsigned r = 0; r < 8; ++r)
+        if (r != SP)
+            set32(r, 0);
+    i_popal();
+    for (unsigned r = 0; r < 8; ++r)
+        assert(reg32(r) == (r == SP ? 0x12340100 : 0x10001000u * r + 7));
+}
+
+/* Return through the frame of a handler that chained to a BIOS vector. */
+static void chain(unsigned n)
+{
+    PushWord(CompressFlags());
+    PushWord(0x1234);
+    PushWord(0x5678);
+    sregs[CS] = 0;
+    ip = n;
+    assert(dos_vector());
+    assert(sregs[CS] == 0x1234 && ip == 0x5678 && wregs[SP] == 0x100);
+}
+
+static uint8_t scan_code;
+uint8_t __real_port_in(uint16_t port);
+uint8_t __wrap_port_in(uint16_t port)
+{
+    return port == 0x60 ? scan_code : __real_port_in(port);
+}
+
+static unsigned int16(unsigned ax)
+{
+    wregs[AX] = ax;
+    dos_interrupt(0x16);
+    return wregs[AX];
+}
+
+static void vectors(void)
+{
+    for (unsigned n = 0; n < 256; ++n) {
+        SetMemAbsW(4 * n, n);
+        SetMemAbsW(4 * n + 2, 0);
+    }
+    dos_init(0, NULL);
+    sregs[SS] = 0x2000;
+    wregs[SP] = 0x100;
+    ExpandFlags(0x202);
+    chain(8);
+    chain(0x1c);
+    assert(IF && bios_buffer(1) == EOF);
+    sregs[CS] = 0x1234;
+    ip = 8;
+    assert(!dos_vector());
+    /* A handler that chains INT 9 leaves keys for INT 16h. */
+    static const struct { uint8_t scan; uint16_t key; } keys[] = {
+        {0x1e, 0x1e61}, {0x9e, 0}, {0x2a, 0}, {0x1e, 0x1e41}, {0x0f, 0x0f00},
+        {0x3b, 0x5400}, {0xaa, 0}, {0x3b, 0x3b00}, {0x48, 0x4800}, {0x1d, 0},
+        {0x2e, 0x2e03}, {0x9d, 0}, {0x38, 0}, {0x2d, 0x2d00}, {0xb8, 0},
+        {0x3a, 0}, {0xba, 0}, {0x10, 0x1051}, {0x02, 0x0231}, {0x3a, 0}, {0x01, 0x011b},
+    };
+    for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i) {
+        scan_code = keys[i].scan;
+        chain(9);
+        if (keys[i].key) {
+            assert(int16(0x100) == keys[i].key && !ZF);
+            assert(int16(0) == keys[i].key);
+        }
+        assert(bios_buffer(1) == EOF);
+    }
+    assert((int16(0x200) & 255) == 0) ;
+    SetMemAbsB(0x417, 0);
+    wregs[AX] = 0x4300;
+    dos_interrupt(0x2f); /* XMS */
+    assert(wregs[AX] == 0x4300);
+    wregs[AX] = 0x4000;
+    dos_interrupt(0x67); /* EMS */
+    assert(wregs[AX] >> 8);
+    wregs[AX] = 0x8800;
+    dos_interrupt(0x15);
+    assert(!wregs[AX] && !CF);
+    wregs[AX] = 0xc000;
+    dos_interrupt(0x15);
+    assert(wregs[AX] >> 8 == 0x86 && CF);
+}
+
 static void video(void)
 {
     sample.tv_nsec = 0;
@@ -452,10 +552,12 @@ static void ticks_chain(void)
 int main(void)
 {
     cpu();
+    identity();
     arithmetic();
     division();
     strings();
     clocks();
+    vectors();
     video();
     ticks_chain();
     puts("Native CPU, arithmetic, string, clock and video tests passed.");

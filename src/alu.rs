@@ -3,15 +3,13 @@
 use crate::{operand, Insn, Op, Opcode, Reg};
 
 fn data_width(op: &Op) -> Option<u8> {
-    if let Op::Reg(name) = op {
-        if matches!(*name, Reg::CS | Reg::DS | Reg::ES | Reg::SS) {
-            return None;
-        }
+    if crate::data_transfer::segment(op) {
+        return None;
     }
     operand::width(op).filter(|w| matches!(w, 1 | 2))
 }
 
-fn shift_selector(name: Opcode) -> Option<u8> {
+pub(crate) fn shift_selector(name: Opcode) -> Option<u8> {
     // The shift helpers inspect only bits 3..5 of ModRM.
     Some(match name {
         Opcode::Rol => 0x00,

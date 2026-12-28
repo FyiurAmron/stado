@@ -59,6 +59,13 @@ static void vectors(void)
         wregs[AX] = 0x1234;
         dos_interrupt(n);
         assert(wregs[AX] == 0x1234 && sregs[CS] == TPC_LOAD && !ip);
+        /* A handler of the program can pass on to the old one. */
+        PushWord(CompressFlags());
+        PushWord(TPC_LOAD);
+        PushWord(0);
+        sregs[CS] = segment;
+        ip = offset;
+        assert(dos_vector() && sregs[CS] == TPC_LOAD && !ip);
     }
 }
 
@@ -100,6 +107,28 @@ void tpc_run(void)
     call(0x5701, 0x1234, 0x5021, 0);
     call(0x5700, 0, 0, 0);
     assert(wregs[CX] == 0x1234 && wregs[DX] == 0x5021);
+    /* IOCTL: a file is not a device, and has no input at its end. */
+    assert(!(call(0x4400, 0, 0, 0) & 0x80) && wregs[DX] == 2);
+    assert(call(0x4401, 0, 0x20, 1) == 1);
+    call(0x4200, 0, 0, 0);
+    assert((call(0x4406, 0, 0, 0) & 255) == 0xff);
+    unsigned copy = call(0x4500, 0, 0, 0), file = wregs[BX];
+    wregs[BX] = copy;
+    assert(call(0x4202, 0, 0, 0) == 2); /* shared file position */
+    call(0x3e00, 0, 0, 0);
+    wregs[BX] = file;
+    assert((call(0x4406, 0, 0, 0) & 255) == 0);
+    wregs[BX] = 1;
+    call(0x4400, 0, 0, 0);
+    assert(wregs[DX] & 0x80);
+    call(0x4401, 0, 0xe0, 0);
+    call(0x4400, 0, 0, 0);
+    assert(wregs[DX] == 0x80e0);
+    wregs[BX] = 1;
+    assert(call(0x4408, 0, 0, 1) == 15);
+    wregs[BX] = 0;
+    assert(call(0x4408, 0, 0, 0) == 1);
+    wregs[BX] = file;
     call(0x3e00, 0, 0, 0);
     name("*.BIN");
     call(0x4e00, 0, 0, 0);

@@ -214,10 +214,63 @@ static int file_time(int fd, uint8_t action)
     return host_set_time(fd, stamp) < 0 ? host_error() : 0;
 }
 
+/* Device control. Report local, fixed drives and ready handles. */
+static int ioctl_service(struct handle *h, uint8_t function)
+{
+    bool device = !h->info || (h->info & 0x80);
+    switch (function) {
+    case 0x00:
+        wregs[AX] = wregs[DX] = h->info;
+        return 0;
+    case 0x01: /* only the raw bit of a device is writable */
+        if (!device || wregs[DX] >> 8)
+            return 1;
+        h->info = (h->info & ~0x20) | (wregs[DX] & 0x20);
+        return 0;
+    case 0x06: {
+        int ready = 0xff;
+        if (!device) {
+            struct stat st;
+            off_t pos = lseek(h->fd, 0, SEEK_CUR);
+            if (pos < 0 || fstat(h->fd, &st) < 0)
+                return host_error();
+            ready = pos < st.st_size ? 0xff : 0;
+        } else if (h->fd == STDIN_FILENO) {
+            ready = host_input_ready() ? 0xff : 0;
+        }
+        SetModRMRegB(0, ready);
+        return 0;
+    }
+    case 0x07:
+        SetModRMRegB(0, 0xff);
+        return 0;
+    case 0x0a:
+        wregs[DX] = 0;
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+static int drive_service(uint8_t function)
+{
+    uint8_t drive = wregs[BX];
+    if (drive && drive != 3 && drive != 4) /* C: and D: exist */
+        return 15;
+    switch (function) {
+    case 0x08: wregs[AX] = 1; return 0; /* fixed */
+    case 0x09: wregs[DX] = 0; return 0; /* local */
+    default: SetModRMRegB(0, 0); return 0; /* one logical drive */
+    }
+}
+
 static int file_service(uint8_t ah)
 {
     if (ah == 0x3c || ah == 0x3d || ah == 0x5b)
         return open_file(ah);
+    uint8_t al = wregs[AX];
+    if (ah == 0x44 && (al == 0x08 || al == 0x09 || al == 0x0e))
+        return drive_service(al);
     unsigned slot = wregs[BX];
     if (slot >= HANDLE_COUNT || handles[slot].fd < 0)
         return 6;
@@ -226,9 +279,7 @@ static int file_service(uint8_t ah)
     case 0x3e: return close_file(h);
     case 0x3f: case 0x40: return transfer(h, ah == 0x40);
     case 0x42: return seek_file(h->fd, wregs[AX]);
-    case 0x44:
-        wregs[AX] = wregs[DX] = h->info;
-        return 0;
+    case 0x44: return ioctl_service(h, al);
     case 0x45: case 0x46: return duplicate(h, ah == 0x46);
     case 0x57:
         if (!h->info || (h->info & 0x80))
@@ -248,8 +299,13 @@ int dos_files(uint8_t ah)
             wregs[AX] = 8;
         return 1;
     case 0x44:
-        if ((uint8_t)wregs[AX] != 0)
+        switch ((uint8_t)wregs[AX]) {
+        case 0x00: case 0x01: case 0x06: case 0x07:
+        case 0x08: case 0x09: case 0x0a: case 0x0e:
+            break;
+        default:
             return 0;
+        }
         break;
     case 0x3c: case 0x3d: case 0x3e: case 0x3f: case 0x40: case 0x42:
     case 0x45: case 0x46: case 0x57: case 0x5b: case 0x68:

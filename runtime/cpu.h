@@ -13,10 +13,11 @@ extern const uint16_t tpc_cs, tpc_ip, tpc_ss, tpc_sp;
 extern const char tpc_dir[];
 
 enum { AX, CX, DX, BX, SP, BP, SI, DI };
-enum { ES, CS, SS, DS };
+enum { ES, CS, SS, DS, FS, GS };
 
-extern uint16_t wregs[8], sregs[4], ip;
-extern uint16_t high_words[4];
+extern uint16_t wregs[8], sregs[6], ip;
+extern uint16_t high_words[8]; /* upper halves of EAX..EDI */
+extern uint16_t flags_high; /* IOPL and NT, see i386.h */
 uint8_t port_in(uint16_t port);
 void port_out(uint16_t port, uint8_t value);
 void video_init(void);
@@ -33,10 +34,13 @@ void tpc_run(void);
 _Noreturn void tpc_trap(const char *reason, uint32_t site);
 void dos_init(int argc, char **argv);
 void dos_interrupt(uint8_t n);
+int dos_vector(void);
 void dos_overlay(uint32_t name, uint32_t args);
 int dos_files(uint8_t ah);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);
+void bios_keyboard(void);
+int bios_buffer(int peek);
 int dos_path(char *out, size_t cap, const char *guest, int create);
 int dos_paths(uint8_t ah);
 
@@ -178,7 +182,11 @@ static inline void i_leave(void)
 static inline uint16_t CompressFlags(void)
 {
     return 2u | !!CF | (!!PF << 2) | (!!AF << 4) | (!!ZF << 6) | (!!SF << 7)
-        | (!!TF << 8) | (!!IF << 9) | (!!DF << 10) | (!!OF << 11);
+        | (!!TF << 8) | (!!IF << 9) | (!!DF << 10) | (!!OF << 11)
+#ifdef STADO_EFLAGS
+        | flags_high
+#endif
+        ;
 }
 
 static inline void set_status_byte(uint8_t flags)
@@ -199,12 +207,21 @@ static inline void ExpandFlags(uint16_t flags)
     OF = (flags >> 11) & 1;
 }
 
-static inline void do_popf(void) { ExpandFlags(PopWord()); }
+static inline void do_popf(void)
+{
+    uint16_t flags = PopWord();
+    ExpandFlags(flags);
+#ifdef STADO_EFLAGS
+    flags_high = flags & 0x7000;
+#endif
+}
+
 static inline void i_lahf(void) { SetModRMRegB(32, (uint8_t)CompressFlags()); }
 static inline void i_sahf(void) { set_status_byte(GetModRMRegB(32)); }
 static inline void i_sti(void) { IF = 1; }
 
 #include "arith.h"
 #include "strings.h"
+#include "i386.h"
 
 #endif
