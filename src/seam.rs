@@ -456,7 +456,7 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
         }
     }
     // Borland passes far pointers to the filename and DOS command tail.
-    for at in crate::indirect::overlays(image, plan) {
+    for at in crate::indirect::overlays(image, &plan.code, &plan.indirect) {
         plan.seams.insert(
             at,
             concat!(

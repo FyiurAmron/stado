@@ -130,6 +130,24 @@ fn builtins(d: &[u8], cs: usize, i: &Insn) -> Option<Vec<(usize, usize)>> {
     Some(rows)
 }
 
+// Graphics libraries scale the video mode once and index a table after each
+// routine's last instruction. The bound is elsewhere, but every handler
+// precedes the table, and the opcodes of the next routine are larger offsets.
+// Unsupported modes can have a zero entry.
+fn trailing(d: &[u8], prior: &[u8], start: usize, disp: usize) -> usize {
+    if !matches!(
+        prior,
+        [.., 0x8b, 0x1e | 0x36, _, _] | [.., 0x8b, 0xd8] | [.., 0x8b, 0xd8, 0xd1, 0xe3]
+    ) {
+        return 0;
+    }
+    (0..128)
+        .take_while(|n| {
+            word(d, start + 2 * n).is_some_and(|v| v == 0 || (v < disp && disp - v <= 0x2000))
+        })
+        .count()
+}
+
 fn indexed(
     code: &Code,
     incoming: &Edges,
@@ -160,6 +178,26 @@ fn indexed(
                     usize::from(*n),
                 );
             }
+        }
+        // The same search with a near jump to the default case.
+        if let [.., 0xb9, n, 0, 0xbb, l, h, 0x2e, 0x8b, 7, 0x3b, 0x46, _, 0x74, 8, 0x83, 0xc3, 2, 0xe2, 0xf3, 0xe9, _, _] =
+            prior
+        {
+            if disp == 2 * usize::from(*n) {
+                return targets(
+                    d,
+                    cs,
+                    cs + usize::from(u16::from_le_bytes([*l, *h])) + disp,
+                    2,
+                    usize::from(*n),
+                );
+            }
+        }
+        // Borland C++ 3 scales with ADD BX,BX.
+        if let [.., 0x83, 0xfb, n @ 0..=127, 0x77, _, 3, 0xdb]
+        | [.., 0x83, 0xfb, n @ 0..=127, 0x76, 3, 0xe9, _, _, 3, 0xdb] = prior
+        {
+            return targets(d, cs, start, 2, usize::from(*n) + 1);
         }
         // Borland switch: CMP BX,max; JBE scale; JMP default; SHL BX,1.
         if let [.., 0x83, 0xfb, n @ 0..=127, 0x76, 3, 0xe9, _, _, 0xd1, 0xe3] = prior {
@@ -240,6 +278,9 @@ fn indexed(
         // LODSB fetches an already scaled bytecode. Handler zero starts
         // immediately after the final word, including backward entries.
         word(d, start).unwrap_or(0).saturating_sub(disp) / 2
+    } else if start == end && prior.ends_with(&[0xd1, 0xeb, 0xd1, 0xeb, 0xd1, 0xe3]) {
+        // The CRT turns the offset of a float's exponent word into its type.
+        word(d, start).unwrap_or(0).saturating_sub(disp) / 2
     } else if start > at && i.opcode == Opcode::Jmp {
         // Compiler directives have parallel flag and code arrays.
         before(code, at, 72)
@@ -251,7 +292,7 @@ fn indexed(
                 }
                 _ => None,
             })
-            .unwrap_or(0)
+            .unwrap_or_else(|| trailing(d, prior, start, disp))
     } else {
         0
     };
@@ -549,7 +590,7 @@ fn text_drivers(image: &Image, code: &Code, bases: &Set, slot: u8) -> Set {
 
 // Borland's large-model CRT passes DGROUP in DX and saves it in CS.
 // The startup/cleanup walkers consume six-byte (kind, priority, IP, CS) records.
-fn borland_dgroup(image: &Image) -> Option<usize> {
+pub(crate) fn borland_dgroup(image: &Image) -> Option<usize> {
     let d = &image.code;
     if d.first() != Some(&0xba)
         || d.get(3..6) != Some(&[0x2e, 0x89, 0x16])
@@ -593,7 +634,7 @@ fn borland(image: &Image, code: &Code, tables: &Edges) -> (Edges, Set) {
         .values()
         .filter(|i| i.opcode == Opcode::Call && i.targets.len() == 1)
     {
-        let entry = i.targets[0];
+        let mut entry = i.targets[0];
         let prior = &d[..i.at];
         if let [.., 0xbe, a, b, 0xbf, c, e] = prior {
             let start = ds + u16::from_le_bytes([*a, *b]) as usize;
@@ -627,7 +668,12 @@ fn borland(image: &Image, code: &Code, tables: &Edges) -> (Edges, Set) {
                 }
             }
         }
-        if d[entry..].starts_with(&[0x55, 0x8b, 0xec]) {
+        // Floating-point scanners are reached through a vector in DGROUP.
+        if let Some([0xff, 0x26, l, h]) = d.get(entry..entry + 4) {
+            let slot = ds + usize::from(u16::from_le_bytes([*l, *h]));
+            entry = word(d, slot).unwrap_or(entry);
+        }
+        if d.get(entry..entry + 3) == Some(&[0x55, 0x8b, 0xec]) {
             for j in before(code, i.at, 24) {
                 if j.control {
                     break;
@@ -737,8 +783,9 @@ fn borland(image: &Image, code: &Code, tables: &Edges) -> (Edges, Set) {
     (edges, overlays)
 }
 
-pub(crate) fn overlays(image: &Image, plan: &crate::Plan) -> Set {
-    borland(image, &plan.code, &plan.indirect).1
+/// Calls to the exec loader. They have no destinations: a seam replaces them.
+pub(crate) fn overlays(image: &Image, code: &Code, indirect: &Edges) -> Set {
+    borland(image, code, indirect).1
 }
 
 // Borland's exec loader copies itself to the environment block and replaces
@@ -811,7 +858,31 @@ pub(crate) fn empty_crt_call(image: &Image, code: &Code, at: usize) -> bool {
         })
 }
 
-pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
+// Relocated far transfers miss modules entered only through a pointer. If
+// the site never ran in the nearest known segment, use one where it did.
+fn segment(visited: &BTreeSet<(u16, u16)>, nearest: usize, at: usize) -> usize {
+    let runs = |base: usize| {
+        u16::try_from(base / 16)
+            .ok()
+            .zip(u16::try_from(at - base).ok())
+            .is_some_and(|addr| visited.contains(&addr))
+    };
+    if runs(nearest) {
+        return nearest;
+    }
+    (at.saturating_sub(65535).div_ceil(16)..=at / 16)
+        .rev()
+        .map(|seg| seg * 16)
+        .find(|&base| runs(base))
+        .unwrap_or(nearest)
+}
+
+/// `visited` holds the CS:IP addresses that discovery has reached.
+pub fn resolve(
+    image: &Image,
+    code: &Code,
+    visited: &BTreeSet<(u16, u16)>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
     let d = &image.code;
     let mut bases = Set::from([image.cs as usize * 16]);
     for &p in &image.relocs {
@@ -830,9 +901,10 @@ pub fn resolve(image: &Image, code: &Code) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut result = Edges::new();
     for i in code.values() {
         let at = i.at;
-        let Some(&cs) = bases.range(..=at).next_back() else {
+        let Some(&nearest) = bases.range(..=at).next_back() else {
             continue;
         };
+        let cs = segment(visited, nearest, at);
         let mut site = at;
         let mut out = match (i.opcode, i.ops.as_slice()) {
             (Opcode::Call, _)
@@ -1158,6 +1230,90 @@ mod tests {
         ]);
         let plan = crate::discover::discover(&img).unwrap();
         assert_eq!(plan.indirect[&10], Set::from([16, 17]));
+    }
+
+    #[test]
+    fn borland_cpp_switches_scale_with_add() {
+        for (code, site) in [
+            // cmp bx,1; ja default; add bx,bx; jmp cs:[bx+15]
+            (
+                &[
+                    0x83, 0xfb, 1, 0x77, 7, 3, 0xdb, 0x2e, 0xff, 0xa7, 15, 0, 0xc3, 0xc3, 0xc3, 12,
+                    0, 13, 0,
+                ][..],
+                7,
+            ),
+            // jbe scale; jmp default
+            (
+                &[
+                    0x83, 0xfb, 1, 0x76, 3, 0xe9, 7, 0, 3, 0xdb, 0x2e, 0xff, 0xa7, 18, 0, 0xc3,
+                    0xc3, 0xc3, 15, 0, 16, 0,
+                ],
+                10,
+            ),
+        ] {
+            let plan = crate::discover::discover(&image(code)).unwrap();
+            let first = site + 5;
+            assert_eq!(plan.indirect[&site], Set::from([first, first + 1]));
+        }
+    }
+
+    #[test]
+    fn keyed_search_with_near_default_jump() {
+        let img = image(&[
+            0xb9, 2, 0, 0xbb, 31, 0, // mov cx,2; mov bx,keys
+            0x2e, 0x8b, 7, 0x3b, 0x46, 0xfa, 0x74, 8, // cmp cs:[bx],[bp-6]; je found
+            0x83, 0xc3, 2, 0xe2, 0xf3, 0xe9, 6, 0, // next key; jmp default
+            0x2e, 0xff, 0x67, 4, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, // jmp cs:[bx+4]
+            5, 0, 200, 0, 26, 0, 27, 0,
+        ]);
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&22], Set::from([26, 27]));
+    }
+
+    #[test]
+    fn mode_table_after_routine_skips_unsupported_modes() {
+        let mut code = vec![
+            0x8b, 0x1e, 0x80, 0x96, 0x2e, 0xff, 0xa7, 11, 0, // jmp cs:[bx+11]
+            0xc3, 0xc3, 9, 0, 0, 0, 10, 0, 9, 0, // handlers; table
+            0x55, 0x8b, 0xec, 0xc3, // next routine
+        ];
+        let plan = crate::discover::discover(&image(&code)).unwrap();
+        assert_eq!(plan.indirect[&4], Set::from([9, 10]));
+        code[..4].fill(0x90); // the index is not a mode variable
+        assert!(crate::discover::discover(&image(&code))
+            .unwrap()
+            .indirect
+            .is_empty());
+    }
+
+    #[test]
+    fn float_type_table_ends_at_first_handler() {
+        let img = image(&[
+            0xd1, 0xeb, 0xd1, 0xeb, 0xd1, 0xe3, 0x2e, 0xff, 0xa7, 11, 0, 15, 0, 16, 0, 0xc3, 0xc3,
+        ]);
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&6], Set::from([15, 16]));
+    }
+
+    #[test]
+    fn float_scanner_callbacks_pass_through_a_vector() {
+        let mut img = image(&[
+            0xba, 0x10, 0, 0x2e, 0x89, 0x16, 0xf0, 0, 0xb4, 0x30, 0xcd, 0x21, // startup
+            0xb8, 64, 0, 0x50, 0xb8, 72, 0, 0x50, 0xe8, 1, 0, 0xc3, // scan(unget, get)
+            0xff, 0x26, 8, 0, // jmp [8]
+        ]);
+        img.relocs.insert(1);
+        img.code.resize(0x120, 0xc3);
+        for at in [64, 72] {
+            img.code[at..at + 5].copy_from_slice(&[0x55, 0x8b, 0xec, 0x5d, 0xc3]);
+        }
+        img.code[48..56].copy_from_slice(&[0x55, 0x8b, 0xec, 0xff, 0x56, 4, 0x5d, 0xc3]);
+        img.code[0x108] = 48;
+        img.code[0x109] = 0;
+        let plan = crate::discover::discover(&img).unwrap();
+        assert_eq!(plan.indirect[&24], Set::from([48]));
+        assert_eq!(plan.indirect[&51], Set::from([64, 72]));
     }
 
     #[test]

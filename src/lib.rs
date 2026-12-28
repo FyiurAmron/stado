@@ -19,6 +19,7 @@ pub mod lower;
 pub mod model;
 mod mz;
 mod operand;
+mod pointers;
 pub mod reloc;
 pub mod seam;
 pub mod verify;
@@ -176,6 +177,42 @@ mod tests {
                 irq
             );
         }
+    }
+
+    #[test]
+    #[ignore = "uses the SCORCH executable"]
+    fn borland_function_pointers() {
+        let path = "corpus/ext/SCORCH.15/SCORCH.EXE";
+        let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+        let mut plan = discover::discover(&image).unwrap();
+        seam::analyze(&image, &mut plan).unwrap();
+        let mut slots = std::collections::BTreeSet::new();
+        for (&at, i) in &plan.code {
+            if !(i.opcode.is_call() || i.opcode.is_jump())
+                || !matches!(i.ops.as_slice(), [Op::Reg(_) | Op::Mem { .. }])
+                || plan.seams.contains_key(&at)
+                || indirect::empty_crt_call(&image, &plan.code, at)
+            {
+                continue;
+            }
+            let Some(targets) = plan.indirect.get(&at) else {
+                // int86x calls INT and RETF assembled on the stack.
+                let int86x = [0x1f, 7, 0xf8, 0xff, 0x5e, 0xfc];
+                assert!(image.code[at - 3..].starts_with(&int86x), "{at:x}: {i:?}");
+                continue;
+            };
+            assert!(targets.iter().all(|t| plan.code.contains_key(t)), "{at:x}");
+            if let [0xff, 0x1e, 0x94..=0xbc, 0xeb] = i.bytes.as_slice() {
+                slots.insert(i.bytes[2]);
+                // Each of the seven graphics drivers has a table of pointers.
+                for t in [
+                    0x3e2f1, 0x3e3b7, 0x3e3e2, 0x3e40d, 0x3e458, 0x3e4cc, 0x3e507,
+                ] {
+                    assert!(targets.contains(&t), "{at:x} -> {t:x}");
+                }
+            }
+        }
+        assert_eq!(slots.len(), 11);
     }
 
     #[test]

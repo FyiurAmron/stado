@@ -103,7 +103,8 @@ level (default `-O3`).
 
 1. The Rust front end uses Capstone to decode instructions from the entry
    point and relocated far transfers. It follows direct branches and calls,
-   then resolves known jump tables and Pascal callbacks iteratively.
+   then resolves known jump tables, callbacks and function pointers
+   iteratively.
 2. The generator applies MZ relocations, verifies the control-flow graph and
    emits one C function per basic block. Direct transfers become tail calls.
    Returns and indirect transfers dispatch by guest `CS:IP`.

@@ -6,11 +6,20 @@ use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-type Address = (u16, u16);
+pub(crate) type Address = (u16, u16);
 type Targets = BTreeMap<usize, BTreeSet<usize>>;
 
-fn linear((seg, ip): Address) -> usize {
+pub(crate) fn linear((seg, ip): Address) -> usize {
     usize::from(seg) * 16 + usize::from(ip)
+}
+
+/// The decoder, for passes that must probe bytes outside the graph.
+pub(crate) struct Decoder(Capstone);
+
+impl Decoder {
+    pub(crate) fn decode(&self, data: &[u8], at: usize) -> Option<Insn> {
+        decode(&self.0, data, at)
+    }
 }
 
 fn in_segment(seg: u16, at: usize) -> Option<Address> {
@@ -122,7 +131,7 @@ fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
     })
 }
 
-fn direct(i: &Insn, next: Address) -> Option<Address> {
+pub(crate) fn direct(i: &Insn, next: Address) -> Option<Address> {
     match (i.opcode, i.ops.as_slice()) {
         (Opcode::Lcall | Opcode::Ljmp, [Op::Imm(s), Op::Imm(p)]) => Some((*s as u16, *p as u16)),
         (m, [Op::Imm(d)]) if m.conditional() || m == Opcode::Jmp || m == Opcode::Call => {
@@ -320,7 +329,10 @@ fn borland_exit(d: &[u8], entry: usize) -> bool {
     })
 }
 
-fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Plan, String> {
+fn walk(
+    image: &Image,
+    resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
+) -> Result<Plan, String> {
     let mut rejected = BTreeSet::new();
     loop {
         let (plan, error) = walk_from(image, &resolve, entries(image, &rejected))?;
@@ -339,16 +351,19 @@ fn walk(image: &Image, resolve: impl Fn(&Image, &Code) -> Targets) -> Result<Pla
 // only the rest of the graph can disprove. Return the first such error.
 fn walk_from(
     image: &Image,
-    resolve: impl Fn(&Image, &Code) -> Targets,
+    resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
     entries: BTreeSet<Address>,
 ) -> Result<(Plan, Option<String>), String> {
     let mut error = None;
-    let cs = Capstone::new()
-        .x86()
-        .mode(ArchMode::Mode16)
-        .detail(true)
-        .build()
-        .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?;
+    let decoder = Decoder(
+        Capstone::new()
+            .x86()
+            .mode(ArchMode::Mode16)
+            .detail(true)
+            .build()
+            .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?,
+    );
+    let cs = &decoder.0;
     let mut plan = Plan::default();
     let mut pending: Vec<_> = entries.into_iter().collect();
     plan.roots.extend(pending.iter().copied().map(linear));
@@ -368,7 +383,7 @@ fn walk_from(
             let i = match plan.code.entry(at) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
-                    let Some(i) = decode(&cs, &image.code, at) else {
+                    let Some(i) = decode(cs, &image.code, at) else {
                         error.get_or_insert(format!(
                             "invalid instruction at {seg:04x}:{ip:04x} ({at:x})"
                         ));
@@ -430,7 +445,7 @@ fn walk_from(
                 }
                 if i.opcode == Opcode::Lcall
                     && image.relocs.contains(&(at + i.bytes.len() - 2))
-                    && pascal_exit(&cs, image, target)
+                    && pascal_exit(cs, image, target)
                 {
                     i.fallthrough = false;
                 }
@@ -459,7 +474,7 @@ fn walk_from(
         }
         // New code can add tables and stores that feed previously seen
         // indirect sites. Revisit all candidates, including fresh CS aliases.
-        for (site, targets) in resolve(image, &plan.code) {
+        for (site, targets) in resolve(image, &plan.code, &visited) {
             plan.indirect.entry(site).or_default().extend(targets);
         }
         let callbacks = crate::indirect::far_callbacks(image, &plan.code, &visited);
@@ -499,7 +514,25 @@ fn walk_from(
                 }
             }
         }
+        if !pending.is_empty() {
+            continue;
+        }
+        // Only now is a call without destinations known to need them. Attach
+        // the last set alone: earlier ones can include operands of code that
+        // was not decoded yet.
+        let assumed =
+            crate::pointers::candidates(&decoder, image, &plan.code, &visited, &plan.indirect);
+        for &addr in assumed.values().flatten() {
+            plan.roots.insert(linear(addr));
+            if !visited.contains(&addr) {
+                pending.push(addr);
+            }
+        }
         if pending.is_empty() {
+            for (site, targets) in assumed {
+                let targets = targets.into_iter().map(linear);
+                plan.indirect.entry(site).or_default().extend(targets);
+            }
             return Ok((plan, error));
         }
     }
@@ -519,7 +552,7 @@ mod tests {
     }
 
     fn direct_only(img: &Image) -> Plan {
-        walk(img, |_, _| Targets::new()).unwrap()
+        walk(img, |_, _, _| Targets::new()).unwrap()
     }
 
     #[test]
@@ -658,7 +691,7 @@ mod tests {
     #[test]
     fn indirect_fixed_point_revisits_old_sites() {
         let img = image(&[0xff, 0xd0, 0xc3, 0, 0xff, 0xe3, 0, 0xc3, 0xc3]);
-        let p = walk(&img, |_, code| {
+        let p = walk(&img, |_, code, _| {
             let mut candidates = Targets::from([(0, BTreeSet::from([4]))]);
             if code.contains_key(&4) {
                 candidates.insert(4, BTreeSet::from([7]));
@@ -682,7 +715,7 @@ mod tests {
         img.code.resize(16, 0xc3);
         img.code.extend([0xeb, 0xfb]);
         img.code.resize(16 + 65536, 0xcb);
-        let p = walk(&img, |_, _| Targets::from([(0, BTreeSet::from([16]))])).unwrap();
+        let p = walk(&img, |_, _, _| Targets::from([(0, BTreeSet::from([16]))])).unwrap();
         assert_eq!(p.code[&16].targets, [65549]);
         assert!(p.roots.contains(&5));
     }
