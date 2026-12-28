@@ -137,6 +137,8 @@ static int memory_service(uint8_t ah)
 
 /* Sample local civil time once for both the DOS registers and BIOS data
    area. A direct memory read leaves the midnight flag pending for INT 1Ah. */
+static uint32_t tick_part; /* of the current tick, in 1/65536 */
+
 static int sample_clock(struct timespec *now, struct tm *local)
 {
     static int last_year, last_day = -1;
@@ -150,9 +152,11 @@ static int sample_clock(struct timespec *now, struct tm *local)
     last_day = local->tm_yday;
 
     unsigned seconds = local->tm_hour * 3600 + local->tm_min * 60 + local->tm_sec;
-    uint64_t ms = seconds * 1000u + now->tv_nsec / 1000000;
+    const uint64_t day = 86400000000;
+    uint64_t scaled = (seconds * 1000000ull + now->tv_nsec / 1000) * 0x1800b0;
     /* Hold the last tick through a leap second. */
-    uint32_t ticks = ms >= 86400000 ? 0x1800af : ms * 0x1800b0 / 86400000;
+    uint32_t ticks = scaled >= day * 0x1800b0 ? 0x1800af : scaled / day;
+    tick_part = scaled % day * 65536 / day;
     SetMemAbsW(0x46c, ticks);
     SetMemAbsW(0x46e, ticks >> 16);
     return 1;
@@ -164,6 +168,14 @@ void bios_refresh_ticks(void)
     struct tm local;
     if (!sample_clock(&now, &local))
         tpc_trap("BIOS clock unavailable", (sregs[CS] - TPC_LOAD) * 16u + ip);
+}
+
+/* Timer 0 at its BIOS rate. Delay loops combine it with 0040:006C, so take
+   both from one sample. It counts down from 65536, read as zero. */
+uint16_t bios_timer(void)
+{
+    bios_refresh_ticks();
+    return -tick_part;
 }
 
 static int read_clock(uint8_t ah)

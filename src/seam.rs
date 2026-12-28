@@ -454,14 +454,23 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
             plan.seams.extend(body.map(|body| (at, body)));
         }
         // int86x builds PUSH BP; INT n; POP BP; RETF on the stack. Some
-        // versions clear CF before the call.
-        let entry = 92 + usize::from(d[..at].ends_with(&[0xf8]));
+        // versions clear CF before the call or load DGROUP first.
+        let head = |entry: usize| {
+            at >= entry
+                && d[at - entry..]
+                    .starts_with(&[0x55, 0x8b, 0xec, 0x83, 0xec, 14, 0x56, 0x57, 0x1e])
+        };
+        let (entry, body) = match d[..at].last() {
+            Some(0xf8) => (93, 84),
+            _ if head(92) => (92, 83),
+            _ => (98, 83),
+        };
         if i.bytes == [0xff, 0x5e, 0xfc]
-            && at >= 93
-            && d[at - entry..].starts_with(&[
-                0x55, 0x8b, 0xec, 0x83, 0xec, 14, 0x56, 0x57, 0x1e, 0x8d, 0x4e, 0xf2, 0x89, 0x4e,
-                0xfc, 0x8c, 0x56, 0xfe, 0xc6, 0x46, 0xf2, 0x55, 0xc6, 0x46, 0xf3, 0xcd, 0x8b, 0x46,
-                6, 0x88, 0x46, 0xf4, 0xc7, 0x46, 0xf5, 0x5d, 0xcb,
+            && head(entry)
+            && (entry != 98 || matches!(d[at - 89..at - 83], [0xb8, _, _, 0x8e, 0xd8, 0x1e]))
+            && d[at - body..].starts_with(&[
+                0x8d, 0x4e, 0xf2, 0x89, 0x4e, 0xfc, 0x8c, 0x56, 0xfe, 0xc6, 0x46, 0xf2, 0x55, 0xc6,
+                0x46, 0xf3, 0xcd, 0x8b, 0x46, 6, 0x88, 0x46, 0xf4, 0xc7, 0x46, 0xf5, 0x5d, 0xcb,
             ])
         {
             let vectors: BTreeSet<_> = plan
@@ -481,6 +490,33 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
                     .into(),
             };
             plan.seams.insert(at, body);
+        }
+    }
+    // Apply the operands that the startup patches into its table walker. The
+    // stores themselves stay, as the image can be read back.
+    if let Some((walker, patches)) = crate::indirect::borland_walker(image) {
+        if plan.code.contains_key(&walker) {
+            for at in patches {
+                if let Some(i) = plan.code.get(&at) {
+                    let body = crate::lower::lower(&crate::reloc::patch(image, i)?);
+                    plan.seams.extend(body.map(|body| (at, body)));
+                }
+            }
+            plan.seams.insert(
+                walker,
+                format!("SetModRMRegB(32, GetMemB(CS, 0x{:x}));", walker + 1),
+            );
+            plan.seams.insert(
+                walker + 15,
+                format!(
+                    concat!(
+                        "uint8_t a = GetMemB(DS, (uint16_t)(1 + wregs[BX])), b = wregs[AX] >> 8; ",
+                        "int below = GetMemB(CS, 0x{:x}) == 0x72; ",
+                        "uint8_t dest = below ? b : a, src = below ? a : b; CMP_8();"
+                    ),
+                    walker + 18
+                ),
+            );
         }
     }
     // Borland passes far pointers to the filename and DOS command tail.

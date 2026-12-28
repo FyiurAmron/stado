@@ -134,7 +134,7 @@ fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
         || body == [0xcd, 0x20]
         // TPC's exit is immediately followed by an inline option table.
         || (body == [0xcd, 0x21] && (data[..at].ends_with(&[0xb4, 0x4c])
-            || data[..at].ends_with(&[0xb4,0x4c,0x8a,0x46,4])));
+            || matches!(data[..at], [.., 0xb4, 0x4c, 0x8a, 0x46, 2 | 4])));
     Some(Insn {
         at,
         bytes: bytes.to_vec(),
@@ -348,6 +348,22 @@ fn borland_exit(d: &[u8], entry: usize) -> bool {
     })
 }
 
+// Borland C++ 2 startup. A failed start pushes status 3 and calls the common
+// exit path, which restores the vectors and ends the process. The saved
+// DGROUP and other data follow the call.
+fn borland_abort(image: &Image, at: usize, entry: usize) -> bool {
+    let d = &image.code;
+    let prior = d[..at].strip_suffix(&[0x0e]).unwrap_or(&d[..at]);
+    crate::indirect::borland_dgroup(image).is_some()
+        && prior.ends_with(&[0xb8, 3, 0, 0x50])
+        && entry < at
+        && at - entry < 0x200
+        && d[entry..].starts_with(&[0x2e, 0x8e, 0x1e, d[6], d[7]])
+        && d[entry..at.min(entry + 64)]
+            .windows(9)
+            .any(|s| matches!(s, [0x8b, 0xec, 0xb4, 0x4c, 0x8a, 0x46, 2 | 4, 0xcd, 0x21]))
+}
+
 fn walk(
     image: &Image,
     resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
@@ -419,7 +435,7 @@ fn walk_from(
             }
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             if let Some(target) = direct(i, next) {
-                if let Some((vector, handler)) = vectors::installs(image, i, target) {
+                if let Some((vector, handler)) = vectors::installs(image, i, seg, target) {
                     plan.irq |= vectors::irq(vector);
                     plan.roots.insert(linear(handler));
                     pending.push(handler);
@@ -462,8 +478,9 @@ fn walk_from(
                     }
                 }
                 if i.opcode == Opcode::Call
-                    && image.code[..at].ends_with(&[0x0e])
-                    && borland_exit(&image.code, linear(target))
+                    && (image.code[..at].ends_with(&[0x0e])
+                        && borland_exit(&image.code, linear(target))
+                        || borland_abort(image, at, linear(target)))
                 {
                     i.fallthrough = false;
                 }

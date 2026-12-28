@@ -364,6 +364,19 @@ static void clocks(void)
     sample.tv_nsec = 55000000;
     bios_refresh_ticks();
     assert(ticks() == 1 && mem[0x470] == 1);
+    /* Borland's delay() reads tick:count as one number, without interrupts. */
+    uint32_t last = 0;
+    for (unsigned us = 0; us < 200000; us += 10) {
+        sample.tv_nsec = us * 1000;
+        port_out(0x43, 0);
+        uint16_t count = port_in(0x40);
+        count = ~(count | port_in(0x40) << 8);
+        uint32_t now = GetMemAbsW(0x46c) << 16 | (uint16_t)(count + 1);
+        assert(now >= last && now - (uint32_t)(us * 1193182ull / 1000000) + 2 < 5);
+        last = now;
+    }
+    sample.tv_nsec = 55000000;
+    bios_refresh_ticks();
     interrupt_ticks(1, 1);
     interrupt_ticks(1, 0);
     sample.tv_sec += 43200;

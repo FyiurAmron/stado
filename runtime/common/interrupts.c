@@ -82,10 +82,11 @@ int keyboard_hooked(void)
 
 static uint16_t pit_count(void)
 {
+    if (!timer)
+        return bios_timer();
     uint64_t ns = clock_ns();
     uint64_t ticks = ns / 1000000000 * 1193182 + ns % 1000000000 * 1193182 / 1000000000;
-    unsigned period = timer ? timer : 65536;
-    return period - ticks % period;
+    return timer - ticks % timer;
 }
 
 static int device_port(uint16_t port)
@@ -108,6 +109,7 @@ uint8_t port_in(uint16_t port)
     if (vga_port(port))
         return vga_in(port);
     switch (port) {
+    case 0x20: return 0; /* no request waits, no service is marked */
     case 0x21: return pic_mask;
     case 0x60: return scan;
     case 0x40: {
@@ -133,7 +135,7 @@ void port_out(uint16_t port, uint8_t value)
         return;
     }
     switch (port) {
-    case 0x20: return;
+    case 0x20: case 0xf0: case 0xf1: return; /* EOI, coprocessor reset */
     case 0x21: pic_mask = value; return;
     case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
         device_write(port, value);

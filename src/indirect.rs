@@ -742,9 +742,27 @@ fn borland(image: &Image, code: &Code, tables: &Edges) -> (Edges, Set) {
                     edges.insert(at, set.clone());
                 }
             }
+            // The version 2 exit path calls hooks named by near pointers.
+            [0xff, 0x16, l, h] if at < 0x200 => {
+                let slot = ds + usize::from(u16::from_le_bytes([*l, *h]));
+                let set = edges.entry(at).or_default();
+                set.extend(word(d, slot).filter(|&ip| ip > 0 && ip < ds));
+                set.extend(code.values().filter_map(|j| match j.bytes.as_slice() {
+                    [0xc7, 6, a, b, v, w] if (a, b) == (l, h) => {
+                        Some(usize::from(u16::from_le_bytes([*v, *w])))
+                    }
+                    _ => None,
+                }));
+            }
+            // Version 2 loads the saved DGROUP into ES for the vector.
+            [0x26, 0xff, 0x26, l, h] if d[..at].ends_with(&[0x2e, 0x8e, 6, d[6], d[7]]) => {
+                let slot = ds + usize::from(u16::from_le_bytes([*l, *h]));
+                let ip = word(d, slot).filter(|&ip| ip > 0 && ip < ds);
+                edges.entry(at).or_default().extend(ip);
+            }
             [0xff, 0x26, _, _] if at < ds => {
                 let slot = ds + word(d, at + 2).unwrap();
-                if let Some(ip) = word(d, slot) {
+                if let Some(ip) = word(d, slot).filter(|_| !unlinked(image, ds, slot)) {
                     if ip > 0 && ip < ds {
                         edges.entry(at).or_default().insert(ip);
                     }
@@ -808,6 +826,36 @@ fn overlay(d: &[u8], set: &Set) -> bool {
             ]
 }
 
+// Without floating-point formatting, the symbol of its vector falls on the
+// startup table that follows. Such a stub has no destination.
+fn unlinked(image: &Image, ds: usize, slot: usize) -> bool {
+    borland_walker(image).is_some()
+        && image.code[..0x200].windows(7).any(|s| {
+            matches!(s, [0xbe, a, b, 0xbf, c, e, 0xe8]
+                if (ds + usize::from(u16::from_le_bytes([*a, *b]))
+                    ..ds + usize::from(u16::from_le_bytes([*c, *e])))
+                    .contains(&slot))
+        })
+}
+
+/// The version 2 startup turns its table walker from ascending to descending
+/// priority for the exit table by patching two instructions. Return the
+/// walker and the two patching instructions.
+pub(crate) fn borland_walker(image: &Image) -> Option<(usize, [usize; 2])> {
+    let d = &image.code;
+    borland_dgroup(image)?;
+    let at = d.get(..0x200)?.windows(12).position(|s| {
+        s.starts_with(&[0x2e, 0xc6, 6]) && s[5..9] == [0x72, 0x2e, 0xc6, 6] && s[11] == 0
+    })?;
+    let walker = word(d, at + 9)? - 1;
+    let body = [
+        0xb4, 0xff, 0x8b, 0xd7, 0x8b, 0xde, 0x3b, 0xdf, 0x74, 0x14, 0x80, 0x3f, 0xff, 0x74, 0x0a,
+        0x38, 0x67, 1, 0x77, 5, 0x8a, 0x67, 1, 0x8b, 0xd3, 0x83, 0xc3, 6, 0xeb, 0xe8,
+    ];
+    (word(d, at + 3)? == walker + 18 && d.get(walker..)?.starts_with(&body))
+        .then_some((walker, [at, at + 6]))
+}
+
 // An unreferenced atexit registrar leaves the CRT exit loop empty. Require
 // the initialized count, loop guard and matching decrement/index sequence.
 pub(crate) fn empty_crt_call(image: &Image, code: &Code, at: usize) -> bool {
@@ -815,12 +863,21 @@ pub(crate) fn empty_crt_call(image: &Image, code: &Code, at: usize) -> bool {
     let Some(ds) = borland_dgroup(image) else {
         return false;
     };
+    if let Some([0xff, 0x26, l, h]) = d.get(at..at + 4) {
+        return unlinked(image, ds, ds + usize::from(u16::from_le_bytes([*l, *h])));
+    }
+    let walker = borland_walker(image).map(|w| w.0);
     if matches!(d.get(at..at + 4), Some([0x26, 0xff, 0x5f, 2]))
-        && d[..at].ends_with(&[0x26, 0x80, 0x3f, 0, 0x26, 0xc6, 7, 0xff, 6, 0x74, 7])
+        && (d[..at].ends_with(&[0x26, 0x80, 0x3f, 0, 0x26, 0xc6, 7, 0xff, 6, 0x74, 7])
+            || walker == Some(at.wrapping_sub(52)))
     {
         let mut found = false;
         for i in code.values().filter(|i| {
-            i.opcode == Opcode::Call && i.targets.iter().any(|&p| p < at && at - p < 100)
+            i.opcode == Opcode::Call
+                && i.targets.iter().any(|&p| match walker {
+                    Some(walker) => p == walker,
+                    None => p < at && at - p < 100,
+                })
         }) {
             let [.., 0xbe, a, b, 0xbf, c, e] = &d[..i.at] else {
                 return false;
@@ -838,19 +895,28 @@ pub(crate) fn empty_crt_call(image: &Image, code: &Code, at: usize) -> bool {
         }
         return found;
     }
-    let [.., 0xff, 0x0e, a, b, 0x8b, 0x1e, c, e, 0xd1, 0xe3, 0xd1, 0xe3] = &d[..at] else {
-        return false;
+    let (a, b, decrement) = match &d[..at] {
+        [.., 0xff, 0x0e, a, b, 0x8b, 0x1e, c, e, 0xd1, 0xe3, 0xd1, 0xe3]
+            if (a, b) == (c, e)
+                && d[at..].starts_with(&[0xff, 0x9f])
+                && d[at + 4..].starts_with(&[0x83, 0x3e, *a, *b, 0, 0x75, 0xe9]) =>
+        {
+            (a, b, at - 12)
+        }
+        // Near pointers, with the count tested as it is decremented.
+        [.., 0xeb, 0x0a, 0x8b, 0x1e, a, b, 0xd1, 0xe3]
+            if d[at..].starts_with(&[0xff, 0x97])
+                && d[at + 4..]
+                    .starts_with(&[0xa1, *a, *b, 0xff, 0x0e, *a, *b, 0x0b, 0xc0, 0x75, 0xeb]) =>
+        {
+            (a, b, at + 7)
+        }
+        _ => return false,
     };
-    if (a, b) != (c, e)
-        || !d[at..].starts_with(&[0xff, 0x9f])
-        || !d[at + 4..].starts_with(&[0x83, 0x3e, *a, *b, 0, 0x75, 0xe9])
-    {
-        return false;
-    }
     let count = u16::from_le_bytes([*a, *b]);
     word(d, ds + count as usize) == Some(0)
         && !code.values().any(|i| {
-            i.at != at - 12
+            i.at != decrement
                 && i.at != at + 4
                 && matches!(i.ops.first(), Some(Op::Mem {
                     seg: Reg::DS, base: Reg::Absent, disp, ..

@@ -41,6 +41,7 @@ void dos_overlay(uint32_t name, uint32_t args);
 int dos_files(uint8_t ah);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);
+uint16_t bios_timer(void);
 void bios_keyboard(void);
 void bios_shift(void);
 int bios_buffer(int peek);

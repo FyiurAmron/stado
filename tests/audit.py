@@ -300,7 +300,41 @@ def generated_blocks(directory):
     return blocks
 
 
-def check_seam(site, raw, mnemonic, kind, code, starts):
+def borland_walker(image):
+    """Find the startup table walker that Borland C++ 2 patches: the operand
+    of MOV AH and the condition of a jump. Return it with the two stores."""
+    match = re.search(rb"\x2e\xc6\x06(..)\x72\x2e\xc6\x06(..)\0", image[:0x200], re.S)
+    if not match:
+        return None
+    jump, start = (int.from_bytes(match[i], "little") for i in (1, 2))
+    walker = start - 1
+    body = bytes.fromhex("b4ff 8bd7 8bde 3bdf 7414 803fff 740a 386701 7705 8a6701 8bd3 83c306 ebe8")
+    if jump != walker + 18 or image[walker:walker+len(body)] != body:
+        return None
+    return walker, match.start(), jump
+
+
+def walker_seam(image, site, code):
+    """Check a store into the walker, or an instruction that reads one."""
+    found = borland_walker(image)
+    if not found:
+        return False
+    walker, patch, jump = found
+    expected = {
+        patch: f"{{ {{ SetMemB(CS, (uint16_t)(0x{jump:04x}), (uint8_t)((114))); }} }}",
+        patch + 6: f"{{ {{ SetMemB(CS, (uint16_t)(0x{walker+1:04x}), (uint8_t)((0))); }} }}",
+        walker: f"{{ SetModRMRegB(32, GetMemB(CS, 0x{walker+1:x})); }}",
+        walker + 15: "{ uint8_t a = GetMemB(DS, (uint16_t)(1 + wregs[BX])), b = wregs[AX] >> 8; "
+                     f"int below = GetMemB(CS, 0x{jump:x}) == 0x72; "
+                     "uint8_t dest = below ? b : a, src = below ? a : b; CMP_8(); }",
+    }.get(site)
+    if expected is None:
+        return False
+    require(" ".join(code.split()).startswith(expected), f"incorrect startup patch at {site:x}")
+    return True
+
+
+def check_seam(image, site, raw, mnemonic, kind, code, starts):
     irq = mnemonic in ("int", "int3")
     if kind != "seam":
         require(not irq and "dos_interrupt(" not in code and "dos_overlay(" not in code and "entries=" not in code
@@ -321,6 +355,8 @@ def check_seam(site, raw, mnemonic, kind, code, starts):
                     "if (!seg && off == 8) { bios_refresh_ticks(); do_popf(); }" in action
                     and "PushWord(sregs[CS]); PushWord(ip); sregs[CS] = seg; ip = off;" in action,
                     "invalid timer chain seam")
+        return
+    if walker_seam(image, site, code):
         return
     evidence = re.search(r"entries=\{([^}]*)\} resume=([0-9a-f]+)", code)
     require(evidence and int(evidence[2], 16) == site + len(raw),
@@ -353,7 +389,7 @@ def interrupt_exit(image, at, end, code):
     """Match terminal encodings in discover.rs, independent of the C."""
     opcode = image[at:end].lstrip(b"\x26\x2e\x36\x3e")
     terminal = opcode == b"\xcd\x20" or (
-        opcode == b"\xcd\x21" and image[:at].endswith((b"\xb4\x4c", b"\xb4\x4c\x8a\x46\x04")))
+        opcode == b"\xcd\x21" and image[:at].endswith((b"\xb4\x4c", b"\xb4\x4c\x8a\x46\x02", b"\xb4\x4c\x8a\x46\x04")))
     action = " ".join(re.sub(r"/\*.*?\*/", "", code, flags=re.S).split())
     save = "uint16_t resume_cs = sregs[CS], resume_ip = ip;"
     guard = ("if (sregs[CS] != resume_cs || ip != resume_ip) { "
@@ -365,6 +401,13 @@ def interrupt_exit(image, at, end, code):
 
 
 def borland_exit(image, site, rows, ends):
+    # A failed Borland C++ 2 start pushes status 3 and calls the exit path.
+    if (image[site:site+1] == b"\xe8" and len(rows[site][2]) == 1 and borland_walker(image)
+            and image[:site].endswith((b"\xb8\x03\0\x50", b"\xb8\x03\0\x50\x0e"))):
+        entry, = rows[site][2]
+        return (image[entry:entry+5] == b"\x2e\x8e\x1e" + image[6:8] and
+                re.search(rb"\x8b\xec\xb4\x4c\x8a\x46[\x02\x04]\xcd\x21",
+                          image[entry:min(site, entry+64)]) is not None)
     if image[site-1:site+1] != b"\x0e\xe8" or len(rows[site][2]) != 1:
         return False
     entry, = rows[site][2]
@@ -382,6 +425,25 @@ def empty_crt_call(image, site, raw):
     if image[:1] != b"\xba" or image[3:6] != b"\x2e\x89\x16":
         return False
     ds = (struct.unpack_from("<H", image, 1)[0] - 0x1010)*16
+    walker = borland_walker(image)
+    if walker and raw == bytes.fromhex("26ff5f02") and site == walker[0] + 52:
+        tables = [match for match in re.finditer(rb"\xbe(..)\xbf(..)\xe8(..)", image[:site], re.S)
+                  if match.end()+int.from_bytes(match[3], "little", signed=True) == walker[0]]
+        spans = [[int.from_bytes(match[i], "little") for i in (1, 2)] for match in tables]
+        # Entries are a type byte (zero for near), a priority and a pointer.
+        return bool(spans) and all(a <= b and (b-a) % 6 == 0 and
+                                   not any(image[ds+a:ds+b:6]) for a, b in spans)
+    if walker and raw[:2] == b"\xff\x26":
+        # The vector of an unlinked floating-point stub lies in a startup table.
+        slot = int.from_bytes(raw[2:4], "little")
+        return any(int.from_bytes(match[1], "little") <= slot < int.from_bytes(match[2], "little")
+                   for match in re.finditer(rb"\xbe(..)\xbf(..)\xe8", image[:0x200], re.S))
+    if walker and raw[:2] == b"\xff\x97" and image[site-8:site-6] == b"\xeb\x0a":
+        count = image[site-4:site-2]
+        offset = ds + int.from_bytes(count, "little")
+        return (image[offset:offset+2] == b"\0\0" and
+                image[site-6:site] == b"\x8b\x1e"+count+b"\xd1\xe3" and
+                image[site+4:site+15] == b"\xa1"+count+b"\xff\x0e"+count+b"\x0b\xc0\x75\xeb")
     if raw == bytes.fromhex("26ff5f02"):
         if not image[:site].endswith(bytes.fromhex("26803f00 26c607ff 06 7407")):
             return False
@@ -464,7 +526,7 @@ def closure(rows, blocks, dispatch, entry, functions, image):
             require(1 <= int(length) <= 15 and end <= len(image),
                     f"invalid instruction size {site:x}")
             raw = image[site:end]
-            check_seam(site, raw, mnemonic, kind, code, starts)
+            check_seam(image, site, raw, mnemonic, kind, code, starts)
             for dest in targets:
                 require(dest in starts, f"unresolved target {site:x} -> {dest:x}")
             call = mnemonic in ("call", "lcall")
@@ -475,7 +537,7 @@ def closure(rows, blocks, dispatch, entry, functions, image):
             if call and end not in starts:
                 missing_returns.append(site)
             if call or jump or conditional:
-                require(targets or (call and (kind == "seam" or empty_crt_call(image, site, raw))),
+                require(targets or (call and kind == "seam") or empty_crt_call(image, site, raw),
                         f"missing target evidence at {site:x}")
             if index + 1 != len(steps):
                 require(not (call or jump or conditional or returns or interrupt),
@@ -610,7 +672,7 @@ def graph_controls():
     read = "wregs[AX] = GetMemW(DS, 0x6c);"
 
     def ticks(action):
-        check_seam(0, b"\xa1\x6c\0", "mov", "seam",
+        check_seam(b"", 0, b"\xa1\x6c\0", "mov", "seam",
                    "{ " + action + " /* entries={0} resume=3 */ }", {0})
 
     ticks(f"{refresh} {read}")

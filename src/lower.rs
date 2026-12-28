@@ -69,7 +69,8 @@ fn port(op: &Op) -> Option<String> {
             | 0x83
             | 0xa0
             | 0xa1
-            | 0xf0),
+            | 0xf0
+            | 0xf1),
         ) => Some(n.to_string()),
         Op::Reg(r) if *r == Reg::DX => Some("wregs[DX]".into()),
         _ => None,
