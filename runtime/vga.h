@@ -42,6 +42,10 @@ void vga_set_dac(unsigned index, uint8_t r, uint8_t g, uint8_t b);
 void vga_default_dac(uint8_t mode);
 void vga_font_vectors(unsigned height);
 void vga_font(unsigned selector);
+uint32_t vga_rom_font(void); /* 256 glyphs of 16 rows */
+/* Nonzero once the guest has loaded glyphs for text mode. */
+extern int vga_text_font;
+int vga_load_font(uint8_t function);
 uint8_t *vga_compose(unsigned *width, unsigned *height, const uint32_t **palette);
 
 int vesa_service(uint8_t al);

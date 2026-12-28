@@ -7,18 +7,28 @@
 int video_terminal;
 static int next_cell = -1;
 
+/* Text needs frames if the guest loads its own font. Backends that only
+   have characters keep showing them. */
+static int text_frames(void)
+{
+    return vga_text_font && video_terminal > 1 && !video_graphics();
+}
+
 /* The frame is complete here and still indexed. Draw overlays, such as a
    software mouse cursor, on pixels before handing it to the backend. */
 void video_present(void)
 {
     unsigned width, height;
     const uint32_t *palette;
+    int text = !video_graphics();
+    if (text && !text_frames())
+        return;
     uint8_t *pixels = vga_compose(&width, &height, &palette);
     if (!pixels)
         return;
     /* Unchained modes still report 13h. Tell the mouse what is shown. */
-    int standard = !vga.vesa_mode && width == GetMemAbsW(0x44a) * 8u &&
-                   height == (GetMemAbsB(0x484) + 1u) * GetMemAbsW(0x485);
+    int standard = text || (!vga.vesa_mode && width == GetMemAbsW(0x44a) * 8u &&
+                   height == (GetMemAbsB(0x484) + 1u) * GetMemAbsW(0x485));
     mouse_display(standard ? 0 : width, standard ? 0 : height);
     backend_frame(pixels, width, height, palette);
 }
@@ -27,7 +37,7 @@ void video_present(void)
 void video_refresh(void)
 {
     static uint64_t next;
-    if (!video_graphics())
+    if (!video_graphics() && !text_frames())
         return;
     uint64_t ns = clock_ns();
     if (ns < next)
@@ -52,6 +62,10 @@ void video_init(void)
 
 void video_cursor(unsigned cell)
 {
+    if (text_frames()) {
+        video_refresh();
+        return;
+    }
     if (video_terminal)
         backend_cursor(cell);
     fflush(stdout);
@@ -62,7 +76,10 @@ void video_cursor(unsigned cell)
 void video_write(unsigned cell, uint16_t value)
 {
     if (video_terminal) {
-        backend_cell(cell, value);
+        if (text_frames())
+            video_refresh();
+        else
+            backend_cell(cell, value);
         return;
     }
     if (next_cell >= 0 && ((int)cell != next_cell || cell % COLS == 0))
@@ -115,9 +132,10 @@ static int set_mode(uint8_t al)
     };
     uint8_t mode = al & 0x7f;
     if (mode == 3) {
-        if (video_graphics())
+        if (video_graphics() || text_frames())
             backend_frame(NULL, 0, 0, NULL);
         mouse_display(0, 0);
+        vga_text_font = 0;
         vga_mode(3);
         SetMemAbsB(0x449, 3);
         SetMemAbsW(0x44a, COLS);
@@ -138,6 +156,7 @@ static int set_mode(uint8_t al)
         if (modes[i].mode != mode)
             continue;
         mouse_display(0, 0);
+        vga_text_font = 0;
         vga_mode(mode);
         if (!(al & 0x80))
             vga_clear();
@@ -331,6 +350,18 @@ int video_service(uint8_t ah)
         SetModRMRegB(56, mem[0x462]);
         break;
     case 0x11:
+        if (al < 0x20 && !video_graphics()) {
+            int frames = text_frames();
+            if (!vga_load_font(al))
+                return 0;
+            if (frames && !text_frames()) {
+                backend_frame(NULL, 0, 0, NULL);
+                for (unsigned i = 0; i < ROWS * COLS; ++i)
+                    backend_cell(i, GetMemAbsW(PAGE + 2 * i));
+                video_cursor(cell);
+            }
+            break;
+        }
         if (al != 0x30)
             return 0;
         wregs[CX] = video_graphics() ? GetMemAbsW(0x485) : 16;

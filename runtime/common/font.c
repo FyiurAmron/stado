@@ -1,6 +1,6 @@
 /* Original 5x7 ASCII glyphs for the BIOS font pointers, stored by column
-   with the top row in bit 0. No ROM font is included. Other characters
-   are blank. */
+   with the top row in bit 0. No ROM font is included. Block elements and
+   lines are computed. Other characters are blank. */
 #include "cpu.h"
 #include "vga.h"
 
@@ -41,6 +41,53 @@ static const uint8_t glyphs[95][5] = {
 
 enum { FONT8 = 0x1000, FONT14 = 0x1800, FONT16 = 0x2600, NO_ALTERNATES = 0x3600 };
 
+/* Lines to the top, bottom, left and right of CP437 characters B3h-DAh,
+   one digit each: none, single or double. */
+static const uint16_t lines[] = {
+    0x1100, 0x1110, 0x1120, 0x2210, 0x0210, 0x0120, 0x2220, 0x2200, 0x0220, 0x2020,
+    0x2010, 0x1020, 0x0110, 0x1001, 0x1011, 0x0111, 0x1101, 0x0011, 0x1111, 0x1102,
+    0x2201, 0x2002, 0x0202, 0x2022, 0x0222, 0x2202, 0x0022, 0x2222, 0x1022, 0x2011,
+    0x0122, 0x0211, 0x2001, 0x1002, 0x0102, 0x0201, 0x2211, 0x1122, 0x1010, 0x0101,
+};
+
+/* Double lines are the outline of a bar. Return whether X,Y is in the bar.
+   It ends at the far side of a bar that it meets, but on a single line. */
+static int bar(unsigned shape, int x, int y, int middle)
+{
+    int top = shape >> 12 == 2, bottom = (shape >> 8 & 15) == 2;
+    int left = (shape >> 4 & 15) == 2, right = (shape & 15) == 2;
+    int upright = top || bottom, level = left || right;
+    int down = (top && y <= middle + level) || (bottom && y >= middle - level);
+    int across = (left && x <= (upright ? 5 : 3)) || (right && x >= (upright ? 2 : 3));
+    return (x >= 2 && x <= 5 && down) || (y >= middle - 1 && y <= middle + 1 && across);
+}
+
+static uint8_t graphic(unsigned c, int y, int height)
+{
+    if (c < 0xb3)
+        return (const uint8_t[3][2]){{0x22, 0x88}, {0x55, 0xaa}, {0xdd, 0x77}}[c - 0xb0][y & 1];
+    if (c > 0xda)
+        return c == 0xdb ? 0xff : c == 0xdc ? (y >= height / 2) * 0xff
+             : c == 0xdd ? 0xf0 : c == 0xde ? 0x0f : (y < height / 2) * 0xff;
+    unsigned shape = lines[c - 0xb3];
+    int middle = height / 2 - 1;
+    uint8_t row = 0;
+    for (int x = 0; x < 8; ++x) {
+        int set = 0;
+        if (bar(shape, x, y, middle)) {
+            for (int i = 0; i < 9; ++i)
+                set |= !bar(shape, x + i % 3 - 1, y + i / 3 - 1, middle);
+            set |= (x == 3 && (shape & 0xff00) == 0x1100) ||
+                   (y == middle && (shape & 0xff) == 0x11);
+        } else {
+            set = (x == 3 && ((shape >> 12 && y <= middle) || ((shape >> 8 & 15) && y >= middle))) ||
+                  (y == middle && (((shape >> 4 & 15) && x <= 3) || ((shape & 15) && x >= 3)));
+        }
+        row |= set << (7 - x);
+    }
+    return row;
+}
+
 /* Lay the tables out in the video BIOS segment on first use. */
 static void vga_fonts(void)
 {
@@ -56,6 +103,20 @@ static void vga_fonts(void)
             SetMemAbsW(base + FONT14 + 14 * n + 2 * y, row * 0x101);
             SetMemAbsW(base + FONT16 + 16 * n + 2 * y, row * 0x101);
         }
+    static const struct { uint16_t table; uint8_t height; } tables[] = {
+        {FONT8, 8}, {FONT14, 14}, {FONT16, 16},
+    };
+    for (unsigned c = 0xb0; c < 0xe0; ++c)
+        for (unsigned i = 0; i < 3; ++i)
+            for (unsigned y = 0; y < tables[i].height; ++y)
+                SetMemAbsB(VIDEO_BIOS * 16 + tables[i].table + c * tables[i].height + y,
+                           graphic(c, y, tables[i].height));
+}
+
+uint32_t vga_rom_font(void)
+{
+    vga_fonts();
+    return VIDEO_BIOS * 16 + FONT16;
 }
 
 /* INT 10h AX=1130h: return the selected table in ES:BP. */

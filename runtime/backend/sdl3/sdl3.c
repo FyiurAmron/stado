@@ -73,7 +73,7 @@ int backend_init(void)
     if (interactive)
         atexit(hold_console);
 #endif
-    return interactive;
+    return interactive ? 2 : 0;
 }
 
 /* Take the fullscreen key before it is queued: the keyboard, BIOS and mouse

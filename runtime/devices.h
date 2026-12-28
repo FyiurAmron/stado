@@ -11,6 +11,7 @@ void devices_reset(void);
 enum { DUMMY_SEG = 0xf000, DUMMY_OFF = 0xff53 };
 void mouse_init(void);
 int mouse_service(void);
+int mouse_overlay(uint16_t *value); /* text cell under the cursor, or -1 */
 int mouse_active(void); /* the guest has called the driver */
 /* Displayed pixels, for modes BIOS does not describe. Zero: BIOS mode. */
 void mouse_display(unsigned width, unsigned height);

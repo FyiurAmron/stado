@@ -81,7 +81,9 @@ static int bios_key(int peek)
     key = bios_buffer(peek);
     if (key != EOF)
         return key;
-    if (!peek)
+    if (peek)
+        video_refresh();
+    else
         video_present(); /* the read may block */
     if (keyboard_hooked())
         return EOF;

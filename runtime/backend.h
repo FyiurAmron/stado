@@ -5,7 +5,8 @@
 
 enum { COLS = 80, ROWS = 25, PAGE = 0xb8000 };
 
-/* A backend returns zero for redirected text (CP852 transcript). */
+/* A backend returns zero for redirected text (CP852 transcript), and more
+   than one if it can also show frames. */
 int backend_init(void);
 void backend_cursor(unsigned cell);
 void backend_cell(unsigned cell, uint16_t value);

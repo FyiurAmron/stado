@@ -29,13 +29,19 @@ static uint16_t drawn_value;
 
 int mouse_active(void) { return active; }
 
+static int text_mode(void) { return mode <= 3 || mode == 7; }
+
+int mouse_overlay(uint16_t *value)
+{
+    *value = drawn_value;
+    return driver.hardware || !text_mode() ? -1 : drawn;
+}
+
 void mouse_display(unsigned width, unsigned height)
 {
     frame_width = width;
     frame_height = height;
 }
-
-static int text_mode(void) { return mode <= 3 || mode == 7; }
 
 /* Drivers address 40-column and 320-pixel modes in steps of two pixels. */
 static void screen(unsigned *width, unsigned *height)

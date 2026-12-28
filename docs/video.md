@@ -25,6 +25,10 @@ controller ports, or a VBE mode set, as constants is translated with
 and block boundaries poll for frames. Other images keep direct memory
 access and stop with a diagnostic if they reach such a mode.
 
-BIOS font pointers return original 5x7 ASCII glyphs. Other characters are
-blank. CGA modes, text output in graphics modes, vertical fine scrolling,
+Text mode shows characters in the backend's font. `sdl3` draws frames
+instead once a program loads its own 16-line font with INT 10h AH=11h, with up
+to 512 characters. Console backends keep showing characters.
+
+BIOS font pointers return original 5x7 ASCII glyphs, block elements and lines.
+Other characters are blank. Text mode fonts of other heights, CGA modes, text output in graphics modes, vertical fine scrolling,
 VBE 2.0 and SVGA chipset registers are not supported.

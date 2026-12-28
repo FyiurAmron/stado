@@ -471,6 +471,62 @@ static void files(void)
     dos(0x4100, 0, 0);
 }
 
+/* Text rows built from glyphs that the guest loads, as in EGA/VGA games. */
+static void text_fonts(void)
+{
+    bios(3);
+    width = height = 0;
+    video_present();
+    assert(!width); /* the backend draws text with the default font */
+    video_terminal = 2;
+    for (unsigned i = 0; i < 16; ++i) {
+        SetMemAbsB(0x30000 + i, 0x80 | i);
+        SetMemAbsB(0x30010 + i, 0x55);
+    }
+    sregs[ES] = 0x3000;
+    wregs[BP] = 0;
+    wregs[BX] = 0x1000;
+    wregs[CX] = 1;
+    wregs[DX] = 'A';
+    bios(0x1100);
+    wregs[BP] = 16;
+    wregs[BX] = 0x1001;
+    bios(0x1100);
+    wregs[CX] = 0x2000; /* hide the text cursor */
+    bios(0x0100);
+    SetMemAbsW(0xb8000, 0x1741);
+    SetMemAbsW(0xb8002, 0x1f41);
+    SetMemAbsW(0xb8004, 0x17db);
+    frame(720, 400);
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 8; ++x) {
+            assert(shown[y * 720 + x] == ((0x80 | y) >> (7 - x) & 1 ? 7 : 1));
+            assert(shown[y * 720 + 9 + x] == ((0x80 | y) >> (7 - x) & 1 ? 63 : 1));
+        }
+    assert(shown[8] == 1 && shown[18 + 8] == 7); /* line graphics extend */
+    wregs[BX] = 4; /* attribute bit 3 selects table 1 */
+    bios(0x1103);
+    video_present();
+    assert(shown[0] == 7 && shown[9] == 1 && shown[10] == 63 && shown[11] == 1);
+    video_terminal = 0;
+    bios(3);
+    assert(!vga_text_font);
+    sregs[ES] = 0xa000;
+}
+
+/* A double line ends on the single one it meets, or turns into a double one. */
+static void corners(void)
+{
+    static const struct { uint8_t c, rows[16]; } shapes[] = {
+        {0xd4, {16, 16, 16, 16, 16, 16, 31, 16, 31}},
+        {0xd3, {36, 36, 36, 36, 36, 36, 36, 63}},
+        {0xc8, {36, 36, 36, 36, 36, 36, 39, 32, 63}},
+    };
+    for (unsigned i = 0; i < sizeof shapes / sizeof *shapes; ++i)
+        for (unsigned y = 0; y < 16; ++y)
+            assert(mem[vga_rom_font() + shapes[i].c * 16 + y] == shapes[i].rows[y]);
+}
+
 void tpc_run(void)
 {
     vga_hooked_image = 1;
@@ -484,6 +540,8 @@ void tpc_run(void)
     registers();
     bios_services();
     vesa();
+    text_fonts();
+    corners();
     sregs[ES] = 0xa000;
     files();
     puts("VGA planes, write modes, geometry, BIOS, VBE and DOS transfers passed");

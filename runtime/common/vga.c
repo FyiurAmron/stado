@@ -1,11 +1,13 @@
 /* VGA registers, planes and scanout geometry. */
 #include "cpu.h"
+#include "backend.h"
+#include "devices.h"
 #include "vga.h"
 #include <string.h>
 
 struct vga_state vga = {.dac_mask = 0xff};
 uint8_t svga_memory[SVGA_SIZE];
-int vga_hook, vga_hooked_image;
+int vga_hook, vga_hooked_image, vga_text_font;
 
 static uint8_t planes[4][65536];
 /* LINEAR: chain-4 with every write path neutral. Guest offset N is the
@@ -441,16 +443,113 @@ static void palette_16(uint8_t map[16])
     }
 }
 
+/* Plane 2 holds eight tables of 256 glyphs, 32 bytes apart. */
+static uint8_t *glyphs(unsigned block)
+{
+    return planes[2] + (block & 3) * 16384 + (block >> 2 & 1) * 8192;
+}
+
+/* INT 10h AH=11h, AL below 20h. Other heights than 16 would change the
+   number of rows. Return zero if unsupported. */
+int vga_load_font(uint8_t function)
+{
+    unsigned height = wregs[BX] >> 8, block = wregs[BX] & 7;
+    unsigned first = wregs[DX], count = wregs[CX];
+    uint32_t source = cpu_address(sregs[ES], wregs[BP]);
+    if (function == 3) {
+        vga.seq[3] = wregs[BX];
+        return 1;
+    }
+    if (function & 15) {
+        if ((function & 15) != 4)
+            return 0;
+        if (!vga_text_font || (!block && !vga.seq[3])) {
+            vga_text_font = 0; /* the backend has a better default font */
+            return 1;
+        }
+        height = 16;
+        first = 0;
+        count = 256;
+        source = vga_rom_font();
+    } else if (!height || height > 32 || (function && height != 16)) {
+        return 0;
+    }
+    if (!vga_text_font) {
+        uint32_t rom = vga_rom_font();
+        for (unsigned i = 0; i < 256 * 16; ++i)
+            glyphs(0)[i / 16 * 32 + i % 16] = GetMemAbsB(rom + i);
+        vga_text_font = 1;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        size_t at = glyphs(block) - planes[2] + (size_t)(first + i) * 32;
+        for (unsigned y = 0; y < height; ++y)
+            planes[2][(at + y) & 0xffff] = GetMemAbsB(source + i * height + y);
+    }
+    return 1;
+}
+
+static uint8_t *compose_text(unsigned *width, unsigned *height)
+{
+    unsigned columns = vga.crtc[1] + 1, rows = (vga.crtc[9] & 31) + 1;
+    unsigned dots = vga.seq[1] & 1 ? 8 : 9, lines = vertical(0x12, 1, 6) + 1;
+    *width = columns * dots;
+    *height = lines;
+    if (!lines || *width * lines > sizeof frame)
+        return NULL;
+    uint8_t map[16], select = vga.seq[3];
+    palette_16(map);
+    /* Attribute bit 3 selects between two of the tables. */
+    const uint8_t *tables[] = {glyphs((select & 3) | (select >> 2 & 4)),
+                               glyphs((select >> 2 & 3) | (select >> 3 & 4))};
+    int slow = clock_ns() / 266666667 & 1, fast = clock_ns() / 133333333 & 1;
+    int blink = vga.attr[0x10] & 8, extend = dots == 9 && (vga.attr[0x10] & 4);
+    unsigned base = vga.crtc[12] << 8 | vga.crtc[13], pitch = vga.crtc[0x13] * 2;
+    /* The BIOS takes cursor lines for an 8-line cell. */
+    unsigned top = mem[0x461] & 31, bottom = mem[0x460] & 31;
+    unsigned cursor = mem[0x451] * COLS + mem[0x450];
+    if (mem[0x461] & 0x20 || top > bottom || fast)
+        cursor = ~0u;
+    if (bottom < 8 && rows > 8) {
+        top = (top + 1) * rows / 8 - 1;
+        bottom = (bottom + 1) * rows / 8 - 2;
+    }
+    uint16_t overlay;
+    int pointer = mouse_overlay(&overlay);
+    for (unsigned y = 0; y < lines; ++y) {
+        unsigned row = y / rows, line = y % rows;
+        for (unsigned x = 0; x < columns; ++x) {
+            unsigned cell = base + row * pitch + x;
+            uint16_t value = (int)cell == pointer ? overlay
+                                                  : GetMemAbsW(PAGE + (cell * 2 & 0x7fff));
+            uint8_t c = value, attribute = value >> 8;
+            unsigned bits = tables[attribute >> 3 & 1][c * 32 + line] << 1;
+            if (extend && c >= 0xc0 && c < 0xe0)
+                bits |= bits >> 1 & 1;
+            uint8_t fore = map[attribute & 15], back = map[attribute >> 4 & (blink ? 7 : 15)];
+            if (blink && (attribute & 0x80) && slow)
+                bits = 0;
+            if (cell == cursor && line >= top && line <= bottom)
+                bits = 0x1ff;
+            uint8_t *out = frame + y * *width + x * dots;
+            for (unsigned i = 0; i < dots; ++i)
+                out[i] = bits >> (8 - i) & 1 ? fore : back;
+        }
+    }
+    return frame;
+}
+
 /* Build the visible frame from register state. The caller may draw on it. */
 uint8_t *vga_compose(unsigned *width, unsigned *height, const uint32_t **palette)
 {
-    if (!graphics_enabled())
+    if (!graphics_enabled() && !vga_text_font)
         return NULL;
     for (unsigned i = 0; i < 256; ++i) {
         const uint8_t *c = vga.dac + 3 * (i & vga.dac_mask);
         colors[i] = (c[0] * 255u / 63) << 16 | (c[1] * 255u / 63) << 8 | c[2] * 255u / 63;
     }
     *palette = colors;
+    if (!graphics_enabled())
+        return compose_text(width, height);
     if (vga.vesa_mode) {
         *width = vga.width;
         *height = vga.height;
