@@ -33,7 +33,7 @@ From the repository root, for example with Turbo Pascal 7.0:
 ```sh
 exe="${TP70_DIR:-corpus/core/tp70}/TPC.EXE"
 out=build/tmp/tp70/tpc
-./build.sh "$exe" "$out"
+./tools/build.sh "$exe" "$out"
 python3 tests/check.py "$exe" "$out" "$out.gen"
 python3 tests/audit.py "$exe" "$out" "$out.gen"
 python3 tests/mutation.py "$exe" "$out" "$out.gen"
@@ -44,7 +44,7 @@ To check a Windows runner under Wine:
 ```sh
 exe="${TP70_DIR:-corpus/core/tp70}/TPC.EXE"
 out=build/tmp/tp70/tpc.exe
-./build.sh --target windows "$exe" "$out"
+./tools/build.sh --target windows "$exe" "$out"
 python3 -B tests/check.py --wine "$exe" "$out" "$out.gen"
 ```
 

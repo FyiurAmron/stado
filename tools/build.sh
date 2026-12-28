@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Translate a DOS image on Linux and build an x86-64 runner.
 set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"
+here="$(cd "$(dirname "$0")/.." && pwd)"
 
 target=linux
 backend=mini
@@ -43,7 +43,7 @@ while [[ ${1:-} == --* ]]; do
     shift 2
 done
 [[ $# == 2 && -n $2 ]] || usage
-source "$here/runtime/toolchain.sh"
+source "$here/tools/toolchain.sh"
 if [[ ! -f $1 || ! -r $1 ]]; then
     echo "Missing DOS executable: $1" >&2
     exit 1

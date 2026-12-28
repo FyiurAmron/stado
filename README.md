@@ -66,14 +66,14 @@ From the repository root, run:
 
 ```sh
 cargo fetch --locked
-./build.sh path/to/PROGRAM.EXE build/tmp/program
+./tools/build.sh path/to/PROGRAM.EXE build/tmp/program
 build/tmp/program
 ```
 
 The default target is `linux` and the default backend is `mini`.
 
 ```sh
-./build.sh [--target linux|windows] [--backend mini|sys|sdl3] INPUT.EXE OUTPUT
+./tools/build.sh [--target linux|windows] [--backend mini|sys|sdl3] INPUT.EXE OUTPUT
 ```
 
 Pass DOS arguments directly to the executable. Use DOS 8.3 filenames.
@@ -82,7 +82,7 @@ original EXE directory on Linux and the native executable directory on
 Windows. Set `TPC_DIR` to an absolute host path to override it. No sandboxing
 is performed.
 
-`build.sh` writes generated C, the relocated image and
+`tools/build.sh` writes generated C, the relocated image and
 `manifest.tsv` to `OUTPUT.gen/`. Both the executable and generated sources
 contain original program bytes. `CC` selects the Linux compiler, `WINCC`
 selects the Windows cross-compiler and `STADO_OPT` sets the optimization

@@ -5,7 +5,7 @@ replaces itself with another executable. The positional input starts first.
 Repeat `--join` once per additional image:
 
 ```sh
-./build.sh --join EDIT.EXE --join VIEW.EXE MENU.EXE build/menu
+./tools/build.sh --join EDIT.EXE --join VIEW.EXE MENU.EXE build/menu
 ```
 
 In this example, `MENU.EXE` starts. Any image can replace itself with any

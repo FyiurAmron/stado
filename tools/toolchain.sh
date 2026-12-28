@@ -1,4 +1,4 @@
-# Shared by build.sh and runtime/build.sh. Call build_runtime in a fresh
+# Shared by build.sh and build_runtime.sh. Call build_runtime in a fresh
 # directory. The generated objects use only cpu.h, independent of backend.
 [[ $target =~ ^(linux|windows)$ && $backend =~ ^(mini|sys|sdl3)$ ]] || usage
 opt="${STADO_OPT--O3}"

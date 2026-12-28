@@ -9,7 +9,7 @@ usage() {
 here=$(cd "$(dirname "$0")/.." && pwd)
 target=$1
 backend=$2
-source "$here/runtime/toolchain.sh"
+source "$here/tools/toolchain.sh"
 mkdir -p "$here/build/tmp" "$3"
 work=$(mktemp -d "$here/build/tmp/runtime.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT

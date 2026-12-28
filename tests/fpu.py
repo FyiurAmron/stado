@@ -183,7 +183,7 @@ def function_images(path):
 def translate(tmp, name, image):
     exe, native = tmp / f"{name}.EXE", tmp / name
     exe.write_bytes(image)
-    built = subprocess.run([ROOT / "build.sh", exe, native], capture_output=True, text=True)
+    built = subprocess.run([ROOT / "tools/build.sh", exe, native], capture_output=True, text=True)
     if built.returncode:
         raise SystemExit(f"{name}: {built.stderr}")
     result = subprocess.run([native], cwd=tmp, capture_output=True, timeout=10)

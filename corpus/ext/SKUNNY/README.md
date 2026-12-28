@@ -6,9 +6,9 @@ here, then run from the repository root:
 ```sh
 src=corpus/ext/SKUNNY
 out=$PWD/build/skunny
-./build.sh --backend sdl3 --join "$src/GAME.EXE" "$src/PIZZA.EXE" "$out/PIZZA"
-./build.sh --backend sdl3 "$src/HELPME.EXE" "$out/HELPME"
-./build.sh --backend sdl3 "$src/GAME.EXE" "$out/GAME"
+./tools/build.sh --backend sdl3 --join "$src/GAME.EXE" "$src/PIZZA.EXE" "$out/PIZZA"
+./tools/build.sh --backend sdl3 "$src/HELPME.EXE" "$out/HELPME"
+./tools/build.sh --backend sdl3 "$src/GAME.EXE" "$out/GAME"
 python3 -B tests/skunny.py "$out"
 work=$(mktemp -d build/tmp/skunny.XXXXXXXX)
 cp "$src"/*.{GAM,INS,LID,MKB,TXT} "$work/"

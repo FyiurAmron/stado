@@ -47,7 +47,7 @@ def main():
         if not compiler.is_file() or not (directory / "TURBO.TPL").is_file():
             parser.error(f"{name}: need TPC.EXE and TURBO.TPL in {directory}")
         if args.action == "build":
-            command = [ROOT / "build.sh", compiler, args.directory / name]
+            command = [ROOT / "tools/build.sh", compiler, args.directory / name]
             subprocess.run(command, check=True)
             continue
         old, new = benchmark(compiler, args.before.resolve() / name,

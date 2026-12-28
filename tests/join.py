@@ -32,7 +32,7 @@ def main():
         (inputs / "A.EXE").write_bytes(image(code + names))
         for name in ("b.exe", "C.EXE"):
             (inputs / name).write_bytes(image(b"\xb0\x02\xb4\x4c\xcd\x21"))
-        build = [ROOT / "build.sh", "--join", inputs / "b.exe", "--join",
+        build = [ROOT / "tools/build.sh", "--join", inputs / "b.exe", "--join",
                  inputs / "C.EXE", inputs / "A.EXE"]
         runner = work / "runner"
         subprocess.run([*build, runner], check=True)

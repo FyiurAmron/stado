@@ -7,12 +7,12 @@ usage() { echo "usage: $0 [linux|windows] [mini|sys|sdl3]" >&2; exit 2; }
 [[ $# -le 2 ]] || usage
 target=${1:-linux}
 backend=${2:-mini}
-source runtime/toolchain.sh
+source tools/toolchain.sh
 mkdir -p build/tmp
 work=$(mktemp -d "$here/build/tmp/platform.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
-runtime/build.sh "$target" "$backend" "$work"
+tools/build_runtime.sh "$target" "$backend" "$work"
 fixtures=(files vga mouse)
 launcher=(timeout 10)
 if [[ $target == windows ]]; then
@@ -22,12 +22,12 @@ fi
 if [[ $backend != mini ]]; then
     fixtures+=(midi)
     unset STADO_MIDI
-    "$here/build.sh" --target "$target" --backend "$backend" --capabilities |
+    "$here/tools/build.sh" --target "$target" --backend "$backend" --capabilities |
         grep -q '"midi":true,"mouse":true'
 fi
 if [[ $backend == mini ]]; then
     fixtures+=(mini)
-    "$here/build.sh" --target "$target" --backend mini --capabilities |
+    "$here/tools/build.sh" --target "$target" --backend mini --capabilities |
         grep -q '"speaker":"none".*"mouse":false'
 elif [[ $backend == sys ]]; then
     fixtures+=(sys mouse_tty)

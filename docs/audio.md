@@ -45,9 +45,9 @@ system beep), Sound Blaster PCM and MPU-401 UART output. Neither console
 backend requires SDL or provides VGA, AdLib synthesis or a joystick.
 
 ```sh
-./build.sh --backend sys INPUT.EXE build/program
+./tools/build.sh --backend sys INPUT.EXE build/program
 STADO_PCM=default STADO_MIDI=128:0 build/program
-./build.sh --target windows --backend sys INPUT.EXE build/program.exe
+./tools/build.sh --target windows --backend sys INPUT.EXE build/program.exe
 ```
 
 PCM uses the same DSP, DMA and IRQ settings as SDL3. The host receives
@@ -83,6 +83,6 @@ Direct dynamic imports for x86-64 builds with glibc and MinGW-w64:
 | `sdl3` | `libc.so.6`, `libasound.so.2`, `libSDL3.so.0` | `KERNEL32.dll`, `msvcrt.dll`, `WINMM.dll`, `SDL3.dll` |
 
 Older glibc versions may also link `libpthread` for `sys`. ALSA is a link
-dependency on Linux even when MIDI is disabled. `build.sh` copies `SDL3.dll`
+dependency on Linux even when MIDI is disabled. `tools/build.sh` copies `SDL3.dll`
 beside Windows SDL3 runners. Nuked OPL3 is statically linked. Capstone is
 only used by the translator; Cargo locks its version in `Cargo.lock`.

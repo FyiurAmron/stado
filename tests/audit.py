@@ -630,7 +630,7 @@ def audit(exe, output, directory):
     for folder in (TOOL / "runtime", directory):
         for path in folder.rglob("*.[ch]"):
             source_check(path, path.read_text())
-    scripts = (TOOL / "build.sh", TOOL / "runtime/toolchain.sh")
+    scripts = (TOOL / "tools/build.sh", TOOL / "tools/toolchain.sh")
     build = re.sub(r"(?m)^\s*#.*", "", "\n".join(p.read_text() for p in scripts))
     require(not re.search(r"emu2|dosbox|dosemu|tpc-aot|capstone|trace|\.jit", build, re.I),
             "unexpected emulator, decoder or trace reference in build.sh")

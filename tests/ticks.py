@@ -91,7 +91,7 @@ def main():
         exe = work / "TICKS.EXE"
         exe.write_bytes(image)
         native = Path(tmp) / "native"
-        subprocess.run([ROOT / "build.sh", exe, native], check=True)
+        subprocess.run([ROOT / "tools/build.sh", exe, native], check=True)
         code, log, _, _ = run_dosbox(reference, work, exe.name)
         if code or log != expected:
             raise SystemExit(f"DOSBox-X exit {code}, expected {expected.hex()}, got {log.hex()}")
