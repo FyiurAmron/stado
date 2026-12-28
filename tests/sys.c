@@ -104,6 +104,16 @@ static void voice(void)
 
 void tpc_run(void)
 {
+    if (getenv("STADO_PCM") && !strcmp(getenv("STADO_PCM"), "speaker")) {
+        int16_t step[128];
+        for (int i = 0; i < 4096; i += 128) {
+            for (int j = 0; j < 128; ++j)
+                step[j] = (i + j) * 4;
+            backend_speaker(step, 128);
+        }
+        puts("Speaker samples passed");
+        exit(0);
+    }
     assert(port_in(0x388) == 0xff && port_in(0x228) == 0xff);
     port_out(0x226, 1);
     port_out(0x226, 0);

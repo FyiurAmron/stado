@@ -573,6 +573,12 @@ void tpc_run(void)
     port_out(0x42, 0x0a);
     assert(SDL_WasInit(SDL_INIT_AUDIO));
     port_out(0x61, 0);
+    /* Samples from the speaker cone reach the mixer. */
+    port_out(0x61, 0);
+    for (int i = 0; i < 200; ++i) {
+        port_out(0x61, i & 1 ? 0 : 2);
+        SDL_DelayNS(500000);
+    }
     adlib();
     sound_blaster();
     joystick();

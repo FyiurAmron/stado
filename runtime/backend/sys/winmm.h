@@ -41,6 +41,38 @@ static int open_wave(unsigned rate)
     return 1;
 }
 
+/* Speaker samples have a stream of their own, a ring of small buffers. */
+void backend_speaker(const int16_t *data, unsigned count)
+{
+    enum { BUFFERS = 128, FRAMES = 256 };
+    static int tried;
+    static HWAVEOUT speaker;
+    static WAVEHDR ring[BUFFERS];
+    static int16_t blocks[BUFFERS][FRAMES];
+    static unsigned next;
+    if (!tried) {
+        tried = 1;
+        const char *name = getenv("STADO_PCM");
+        WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, SPEAKER_RATE, SPEAKER_RATE * 2, 2, 16, 0};
+        if ((name && (!*name || !strcmp(name, "off"))) ||
+            waveOutOpen(&speaker, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL))
+            speaker = NULL;
+    }
+    if (!speaker || !count || count > FRAMES)
+        return;
+    WAVEHDR *block = ring + next;
+    if (block->dwFlags & WHDR_PREPARED) {
+        if (!(block->dwFlags & WHDR_DONE))
+            return; /* far ahead: drop */
+        waveOutUnprepareHeader(speaker, block, sizeof *block);
+    }
+    memcpy(blocks[next], data, count * 2);
+    *block = (WAVEHDR){.lpData = (LPSTR)blocks[next], .dwBufferLength = count * 2};
+    if (!waveOutPrepareHeader(speaker, block, sizeof *block))
+        waveOutWrite(speaker, block, sizeof *block);
+    next = (next + 1) % BUFFERS;
+}
+
 int backend_audio(void)
 {
     static int tried, available;

@@ -22,6 +22,10 @@ Programs that load `CT-VOICE.DRV` get a built-in one if PCM is available,
 and "file not found" if not. A real driver on disk is ignored. It plays VOC
 blocks 1-8 with 8-bit samples or Creative ADPCM; stereo plays as mono.
 
+Programs can also play samples by moving the speaker cone, with bit 1 of port
+`61h` or one-shot pulses of timer 2. The runtime integrates those to 48 kHz
+over guest time and catches up on late timer ticks.
+
 AdLib uses [Nuked OPL3 1.8](https://github.com/nukeykt/Nuked-OPL3/tree/267ec689abd2792469698a85bec1ebb4d57254ce)
 in OPL2 compatibility mode. The runtime handles timer status and waveform
 selection. Nuked buffers register writes and resamples to the mixer rate.
@@ -47,7 +51,8 @@ It preserves PIT and speaker port state but ignores tone requests. An
 explicit ASCII BEL still passes through console output.
 
 `sys` adds PC speaker output (Linux console or terminal bell, Windows
-system beep), Sound Blaster PCM and MPU-401 UART output. Neither console
+system beep), Sound Blaster PCM and MPU-401 UART output. Speaker samples
+use a second PCM stream, also selected by `STADO_PCM`. Neither console
 backend requires SDL or provides VGA, AdLib synthesis or a joystick.
 
 ```sh

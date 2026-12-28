@@ -14,6 +14,14 @@ enum { EMS_SEG = 0xd000, EMS_OFF = 0x20 };
 #define EMS_DEVICE "EMMXXXX0"
 void ems_init(void);
 void ems_service(void);
+/* Time at which the guest acts: that of the timer tick being handled. */
+uint64_t guest_ns(void);
+void speaker_advance(uint64_t ns);
+int speaker_active(void); /* playing samples */
+uint8_t speaker_read(void);
+void speaker_write(uint8_t value);    /* port 61h */
+void speaker_control(uint8_t value);  /* port 43h, counter 2 */
+void speaker_count(uint8_t value);    /* port 42h */
 /* Built-in Sound Blaster voice driver. */
 #define VOICE_DRIVER "CT-VOICE.DRV"
 enum { VOICE_SIZE = 64 };

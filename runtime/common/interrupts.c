@@ -5,10 +5,11 @@
 #include "host.h"
 #include "vga.h"
 
-static uint8_t speaker, pic_mask, scan;
-static uint16_t divisor, pit_latch, timer;
-static int pit_high, pit_read_high, latched, speaker_high;
+static uint8_t pic_mask, scan;
+static uint16_t pit_latch, timer;
+static int pit_high, pit_read_high, latched;
 static uint64_t tick; /* due time of the next one */
+static uint64_t handling; /* scheduled time of the last tick, until the next poll */
 unsigned irq_budget = 256;
 int irq_image;
 static int scans; /* the keyboard poll below has a scan code source */
@@ -21,13 +22,22 @@ uint64_t clock_ns(void)
     return now.tv_sec * 1000000000ULL + now.tv_nsec;
 }
 
+uint64_t guest_ns(void)
+{
+    return handling ? handling : clock_ns();
+}
+
 /* Translations that install hardware handlers poll at block boundaries.
    The interrupted CS:IP is a dispatch root, so guest IRET resumes there. */
 int service_irq(void)
 {
     static uint64_t clock, keyboard;
     irq_budget = 256;
+    handling = 0;
     uint64_t ns = clock_ns();
+    /* The default INT 8 only counts ticks, done below, and calls INT 1Ch. */
+    int vector = GetMemAbsW(4 * 8 + 2) ? 8 : GetMemAbsW(4 * 0x1c + 2) ? 0x1c : 0;
+    speaker_advance(vector && tick < ns ? tick : ns);
     if (!GetMemAbsW(38)) {
         scans = 0;
     } else if (ns >= keyboard && !(pic_mask & 2)) {
@@ -53,14 +63,17 @@ int service_irq(void)
         dos_interrupt(15); /* master PIC IRQ7 */
         return 1;
     }
-    /* The default INT 8 only counts ticks, done above, and calls INT 1Ch. */
-    int vector = GetMemAbsW(4 * 8 + 2) ? 8 : GetMemAbsW(4 * 0x1c + 2) ? 0x1c : 0;
     if (vector && ns >= tick && !(pic_mask & 1)) {
         uint64_t period = (timer ? timer : 65536ULL) * 1000000000ULL / 1193182;
-        /* Hold the rate, but drop ticks rather than deliver a burst. */
+        /* Hold the rate, but drop ticks rather than deliver a burst. Only
+           speaker samples need every tick. Their time is that of the tick. */
+        enum { LATE = 200000000 };
+        handling = tick;
         tick += period;
-        if (tick < ns)
+        if (tick < ns && !(speaker_active() && ns - tick < LATE)) {
+            handling = ns;
             tick = ns + period;
+        }
         dos_interrupt(vector);
         return 1;
     }
@@ -120,7 +133,7 @@ uint8_t port_in(uint16_t port)
             latched = 0;
         return pit_read_high ? count : count >> 8;
     }
-    case 0x61: return speaker;
+    case 0x61: return speaker_read();
     default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }
 }
@@ -148,11 +161,7 @@ void port_out(uint16_t port, uint8_t value)
             timer = value;
         pit_high = !pit_high;
         return;
-    case 0x61:
-        if (video_terminal && (speaker & 3) == 3 && (value & 3) != 3)
-            backend_tone(0);
-        speaker = value;
-        return;
+    case 0x61: speaker_write(value); return;
     case 0x43:
         if (value == 0x36 || value == 0x34) {
             pit_high = pit_read_high = latched = 0;
@@ -164,18 +173,10 @@ void port_out(uint16_t port, uint8_t value)
             pit_read_high = 0;
             return;
         }
-        speaker_high = 0;
+        if (value >> 6 == 2)
+            speaker_control(value);
         return;
-    case 0x42:
-        if (!speaker_high) {
-            divisor = value;
-        } else {
-            divisor |= value << 8;
-            if (video_terminal && (speaker & 3) == 3)
-                backend_tone(divisor);
-        }
-        speaker_high = !speaker_high;
-        return;
+    case 0x42: speaker_count(value); return;
     default: tpc_trap("unsupported output port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }
 }

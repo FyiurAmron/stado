@@ -11,6 +11,10 @@ int backend_init(void);
 void backend_cursor(unsigned cell);
 void backend_cell(unsigned cell, uint16_t value);
 void backend_tone(uint16_t divisor);
+/* Queue samples of the speaker cone, driven without a tone. A full step of
+   the cone is 16384. */
+enum { SPEAKER_RATE = 48000 };
+void backend_speaker(const int16_t *samples, unsigned count);
 int backend_key(int peek);
 /* One 8-bit indexed frame, tightly packed and copied before returning.
    The palette is XRGB8888. NULL pixels leave graphics mode. */

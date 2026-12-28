@@ -35,16 +35,17 @@ with the relevant details.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Linux x64 | `mini` | ANSI terminal | None | None | None | None | None |
 | Win x64 | `mini` | Win32 console | None | None | None | None | None |
-| Linux x64 | `sys` | ANSI terminal | None | Terminal | Console/bell | ALSA | ALSA |
-| Win x64 | `sys` | Win32 console | None | Console | Bell | WinMM | WinMM |
-| Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | ALSA |
-| Win x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave | SDL3 | WinMM |
+| Linux x64 | `sys` | ANSI terminal | None | Terminal | Console/bell\* | ALSA | ALSA |
+| Win x64 | `sys` | Win32 console | None | Console | Bell\* | WinMM | WinMM |
+| Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave\* | SDL3 | ALSA |
+| Win x64 | `sdl3` | SDL3 window | VGA+VBE | Window | Square wave\* | SDL3 | WinMM |
 
-See [audio](docs/audio.md), [mouse](docs/mouse.md), [video](docs/video.md) and [SDL3 settings](docs/config.md) configuration.
+\* including PWM support for sample playback
+
+See [audio](docs/audio.md), [mouse](docs/mouse.md), [video](docs/video.md), [expanded memory](docs/memory.md) and [SDL3 settings](docs/config.md) configuration.
 
 The target and backend are selected at compile time. Generated C is independent
-of both. The runtime consists of a common library implementing DOS and BIOS
-semantics and interchangeable backend libraries with the same interface.
+of both.
 
 ## Build and run
 

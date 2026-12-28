@@ -12,12 +12,13 @@
 #include "config.h"
 #include "xbr.h"
 
-enum { MIX_RATE = 48000 };
+enum { MIX_RATE = SPEAKER_RATE };
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *screen;
 static SDL_AudioStream *audio;
+static SDL_AudioStream *cone; /* queue of speaker samples */
 static SDL_AtomicInt frequency;
 static opl3_chip fm;
 static bool fm_active;
@@ -48,6 +49,8 @@ static void shutdown_sdl(void)
         SDL_DestroyTexture(screen);
     if (audio)
         SDL_DestroyAudioStream(audio);
+    if (cone)
+        SDL_DestroyAudioStream(cone);
     if (stick)
         SDL_CloseJoystick(stick);
     if (pad)
@@ -521,13 +524,16 @@ static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, in
     static unsigned phase;
     int hz = SDL_GetAtomicInt(&frequency);
     while (bytes > 0) {
-        int16_t samples[512];
+        int16_t samples[512], moves[512];
         int count = SDL_min(bytes / 2, 512);
         if (!count)
             break;
+        int moved = cone ? SDL_GetAudioStreamData(cone, moves, count * 2) / 2 : 0;
         for (int i = 0; i < count; ++i) {
             phase = (phase + hz) % MIX_RATE;
             int sample = !hz ? 0 : (phase < MIX_RATE / 2 ? 24 : -24) * config.speaker;
+            if (i < moved)
+                sample += moves[i] * 48 * config.speaker / 16384;
             if (fm_active) {
                 int16_t pair[2];
                 OPL3_GenerateResampled(&fm, pair);
@@ -574,6 +580,21 @@ void backend_tone(uint16_t divisor)
 {
     if (!divisor || backend_audio())
         SDL_SetAtomicInt(&frequency, divisor ? 1193182 / divisor : 0);
+}
+
+void backend_speaker(const int16_t *samples, unsigned count)
+{
+    if (!count || !backend_audio())
+        return;
+    if (!cone) {
+        SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 1, .freq = MIX_RATE};
+        SDL_AudioStream *queue = SDL_CreateAudioStream(&spec, &spec);
+        SDL_LockAudioStream(audio);
+        cone = queue;
+        SDL_UnlockAudioStream(audio);
+    }
+    if (cone && SDL_GetAudioStreamQueued(cone) < MIX_RATE)
+        SDL_PutAudioStreamData(cone, samples, count * 2);
 }
 
 void backend_opl(uint8_t reg, uint8_t value)

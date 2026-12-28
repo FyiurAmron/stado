@@ -15,6 +15,11 @@ int backend_joystick(int16_t axes[2], uint8_t *buttons)
 #include "../sys/mouse_linux.h"
 #else
 void backend_tone(uint16_t divisor) { (void)divisor; }
+void backend_speaker(const int16_t *samples, unsigned count)
+{
+    (void)samples;
+    (void)count;
+}
 int backend_audio(void) { return 0; }
 int backend_mouse(struct backend_mouse *state) { (void)state; return 0; }
 int backend_midi_open(void) { return 0; }

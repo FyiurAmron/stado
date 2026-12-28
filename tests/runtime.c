@@ -1,6 +1,9 @@
 /* Native runtime regression cases. Run with tests/runtime.sh. */
 #include "cpu.h"
+#include "backend.h"
+#include "vga.h"
 #include <assert.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -657,6 +660,84 @@ static void waits(void)
     irq_image = 0;
 }
 
+static int16_t moves[96000];
+static unsigned moved;
+void __wrap_backend_speaker(const int16_t *samples, unsigned count)
+{
+    assert(moved + count <= sizeof moves / sizeof *moves);
+    memcpy(moves + moved, samples, count * 2);
+    moved += count;
+}
+
+/* Play a 1 kHz sine one bit per 20 kHz tick, or one pulse width per tick,
+   while the host stalls. The PCM must keep every tick at its own time. */
+static void cone(int pulses)
+{
+    enum { DIVISOR = 60, TICKS = 9943 }; /* half a second */
+    const double turn = 2 * 3.14159265358979 * 1000;
+    int terminal = video_terminal;
+    video_terminal = 1;
+    moved = 0;
+    sample.tv_sec += 10;
+    SetMemAbsW(4 * 8, 0);
+    SetMemAbsW(4 * 8 + 2, 0x4000);
+    port_out(0x43, 0x36);
+    port_out(0x40, DIVISOR);
+    port_out(0x40, 0);
+    if (pulses) {
+        port_out(0x43, 0x90);
+        port_out(0x61, 3);
+    }
+    uint16_t sp = wregs[SP];
+    double error = 0;
+    for (unsigned n = 0, polls = 0; n < TICKS; ++polls) {
+        sample.tv_nsec += polls % 5000 ? 5000 : 20000000;
+        if (sample.tv_nsec >= 1000000000) {
+            ++sample.tv_sec;
+            sample.tv_nsec -= 1000000000;
+        }
+        if (!service_irq())
+            continue;
+        double value = .5 + .4 * sin(turn * n * DIVISOR / 1193182);
+        if (pulses) {
+            port_out(0x42, DIVISOR * (1 - value) + .5);
+        } else {
+            error += value;
+            int bit = error >= .5;
+            error -= bit;
+            port_out(0x61, bit << 1);
+        }
+        ++n;
+        IF = 1;
+        wregs[SP] = sp;
+    }
+    port_out(0x61, 0);
+    SetMemAbsW(4 * 8 + 2, 0);
+    sample.tv_sec += 1;
+    service_irq();
+    assert(moved > 33000 && moved < 40000); /* silence, sound and decay */
+    assert(abs(moves[moved - 1]) < 400);
+    double re = 0, im = 0, power = 0;
+    for (unsigned i = 6000; i < 25200; ++i) {
+        re += moves[i] * cos(turn * i / SPEAKER_RATE);
+        im += moves[i] * sin(turn * i / SPEAKER_RATE);
+        power += (double)moves[i] * moves[i];
+    }
+    double tone = 2 * (re * re + im * im) / 19200;
+    double level = sqrt(tone / 19200 * 2); /* amplitude */
+    if (getenv("STADO_VERBOSE"))
+        fprintf(stderr, "cone %d: level %.0f, tone share %.3f, %u samples\n", pulses, level,
+               tone / power, moved);
+    /* One bit per tick leaves audible quantization noise; a pulse does not. */
+    assert(level > .4 * 16384 * .8 && level < .4 * 16384 * 1.05);
+    assert(tone / power > (pulses ? .9 : .6));
+    port_out(0x43, 0xb6);
+    port_out(0x43, 0x36);
+    port_out(0x40, 0);
+    port_out(0x40, 0);
+    video_terminal = terminal;
+}
+
 int main(void)
 {
     cpu();
@@ -670,5 +751,7 @@ int main(void)
     video();
     ticks_chain();
     waits();
+    cone(0);
+    cone(1);
     puts("Native CPU, arithmetic, string, clock and video tests passed.");
 }

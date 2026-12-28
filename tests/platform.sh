@@ -35,6 +35,7 @@ elif [[ $backend == sys ]]; then
     cat > "$ALSA_CONFIG_PATH" <<EOF
 pcm.null { type null }
 pcm.!default { type file slave.pcm "null" file "$work/pcm.bin" format "raw" }
+pcm.speaker { type file slave.pcm "null" file "$work/speaker.bin" format "raw" }
 EOF
 elif [[ $backend == sdl3 ]]; then
     fixtures+=(config sdl3)
@@ -75,6 +76,7 @@ backend_pcm_control
 backend_pcm_done
 backend_scan
 backend_shift
+backend_speaker
 backend_tone
 backend_wait
 EOF
@@ -126,6 +128,9 @@ for fixture in "${fixtures[@]}"; do
     fi
     if [[ $fixture == sys && $target == linux ]]; then
         python3 -B -c 'assert open("pcm.bin", "rb").read(16384) == bytes(range(256)) * 64'
+        STADO_PCM=speaker "${launcher[@]}" "./$runner"
+        python3 -B -c 'import struct
+assert open("speaker.bin", "rb").read() == struct.pack("<4096h", *range(0, 16384, 4))'
     fi
     [[ $(<ORIGINAL) == original ]]
 done

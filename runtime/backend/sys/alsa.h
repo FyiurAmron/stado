@@ -75,6 +75,51 @@ static int configure(unsigned rate)
     return rc;
 }
 
+/* Speaker samples have a stream of their own. The guest writes them ahead of
+   time, so no worker is needed. An underrun only ends the sound. */
+static snd_pcm_t *speaker;
+
+static void close_speaker(void)
+{
+    snd_pcm_drop(speaker);
+    snd_pcm_close(speaker);
+}
+
+void backend_speaker(const int16_t *data, unsigned count)
+{
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        const char *name = getenv("STADO_PCM");
+        if (!name)
+            name = "default";
+        if (*name && strcmp(name, "off") &&
+            snd_pcm_open(&speaker, name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) >= 0) {
+            if (snd_pcm_set_params(speaker, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED,
+                                   1, SPEAKER_RATE, 1, 400000) < 0) {
+                snd_pcm_close(speaker);
+                speaker = NULL;
+            } else {
+                atexit(close_speaker);
+            }
+        } else {
+            speaker = NULL;
+        }
+    }
+    if (!speaker || !count)
+        return;
+    snd_pcm_sframes_t rc = snd_pcm_writei(speaker, data, count);
+    if (rc == -EPIPE && snd_pcm_prepare(speaker) >= 0)
+        rc = snd_pcm_writei(speaker, data, count);
+    /* Start behind the leading silence rather than with a full buffer. */
+    snd_pcm_sframes_t space = snd_pcm_avail_update(speaker);
+    snd_pcm_uframes_t size, period;
+    if (rc > 0 && snd_pcm_state(speaker) == SND_PCM_STATE_PREPARED &&
+        !snd_pcm_get_params(speaker, &size, &period) &&
+        (snd_pcm_sframes_t)size - space >= SPEAKER_RATE / 25)
+        snd_pcm_start(speaker);
+}
+
 int backend_audio(void)
 {
     static int tried;
