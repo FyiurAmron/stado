@@ -37,8 +37,8 @@ segmented memory, DOS files and directories, memory allocation, clocks, keyboard
 input and 80x25 color text output.
 
 Code must be discoverable before execution. Self-modifying code, runtime
-unpacking and overlays are unsupported. Programs that use x87 arithmetic,
-graphics modes or other hardware services will require additional support.
+unpacking and overlays are unsupported. Programs that use graphics
+modes or other hardware services will require additional support.
 
 ## Targets and backends
 

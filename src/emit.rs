@@ -12,6 +12,7 @@ const HEADER: &str = "#include \"cpu.h\"
 #endif
 void tpc_dispatch(void);
 ";
+const X87: &str = "#include \"fpu.h\"\n";
 
 fn blocks(plan: &Plan, entry: usize) -> Vec<Vec<&Insn>> {
     let mut starts = plan.roots.clone();
@@ -97,7 +98,7 @@ fn emit_block(
     for i in block {
         let code = match plan.seams.get(&i.at) {
             Some(body) => body.clone(),
-            None => match lower::lower(&reloc::patch(image, i)?) {
+            None => match lower::lower_image(&reloc::patch(image, i)?, plan.x87) {
                 Some(body) => body,
                 None => {
                     writeln!(
@@ -163,8 +164,11 @@ fn emit_block(
     Ok(())
 }
 
-fn dispatch(starts: &BTreeSet<usize>, entry: usize) -> String {
+fn dispatch(starts: &BTreeSet<usize>, entry: usize, x87: bool) -> String {
     let mut out = HEADER.to_owned();
+    if x87 {
+        out.push_str(X87);
+    }
     for at in starts {
         writeln!(out, "extern void b_{at:x}(void);").unwrap();
     }
@@ -187,6 +191,9 @@ void tpc_run(void)
 {
 ",
     );
+    if x87 {
+        out.push_str("    fpu_init();\n");
+    }
     jump(&mut out, starts, entry);
     out.push_str("}\n");
     out
@@ -244,6 +251,9 @@ pub(crate) fn emit_named(
         header.push_str("#define STADO_VIDEO_BYTES 1\n");
     }
     header.push_str(HEADER);
+    if plan.x87 {
+        header.push_str(X87);
+    }
     for (n, chunk) in chunks(&runs).enumerate() {
         let mut text = header.clone();
         for block in chunk {
@@ -251,7 +261,10 @@ pub(crate) fn emit_named(
         }
         write(&out.join(format!("blocks_{n:04}.c")), text)?;
     }
-    write(&out.join("blocks_dispatch.c"), dispatch(&starts, entry))
+    write(
+        &out.join("blocks_dispatch.c"),
+        dispatch(&starts, entry, plan.x87),
+    )
 }
 
 #[cfg(test)]
@@ -313,7 +326,7 @@ mod tests {
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(c.contains("return b_3();"));
         assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
         assert!(table.contains("return b_0();"));

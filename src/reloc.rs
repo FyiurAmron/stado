@@ -74,7 +74,11 @@ pub fn patch(image: &Image, i: &Insn) -> Result<Insn, String> {
                     .detail(true)
                     .build()
                     .map_err(|e| e.to_string())?;
-                let decoded = cs.disasm_count(&i.bytes, 0, 1).map_err(|e| e.to_string())?;
+                // The x87 form of an emulator interrupt is one byte shorter.
+                let x87 = crate::discover::emulated(&i.bytes);
+                let pos = pos.checked_sub(x87.is_some().into()).ok_or_else(invalid)?;
+                let bytes = x87.as_deref().unwrap_or(&i.bytes);
+                let decoded = cs.disasm_count(bytes, 0, 1).map_err(|e| e.to_string())?;
                 let insn = decoded.first().ok_or_else(invalid)?;
                 let detail = cs.insn_detail(insn).map_err(|e| e.to_string())?;
                 let enc = detail.arch_detail().x86().ok_or_else(invalid)?.encoding();

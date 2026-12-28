@@ -14,3 +14,5 @@ fi
     runtime/platform/linux/keyboard.c runtime/backend/console/linux.c \
     runtime/common/{system,dos,video,devices,uart}.c -Wl,--wrap=clock_gettime -o "$tmp/test"
 TZ=UTC0 "$tmp/test"
+"${CC:-cc}" "${flags[@]}" -iquote runtime tests/fpu.c runtime/common/fpu.c -lm -o "$tmp/fpu"
+"$tmp/fpu"

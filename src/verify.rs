@@ -83,7 +83,7 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
         | Opcode::Ror
         | Opcode::Rcl
         | Opcode::Rcr => i.ops.first().is_some_and(cs_mem),
-        _ => false,
+        _ => crate::fpu::stores(i) && i.ops.iter().any(cs_mem),
     }
 }
 
@@ -169,6 +169,9 @@ pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
             0,
             "hardware vector installation mismatch",
         );
+    }
+    if plan.x87 != expected.x87 {
+        report.add("invalid x87 presence", 0, "x87 use mismatch");
     }
     for (&at, decoded) in &expected.code {
         match plan.code.get(&at) {
@@ -378,9 +381,10 @@ mod tests {
         let (image, plan) = fixture(&[0x2e, 0xa3, 5, 0, 0xc3, 0, 0]);
         verify(&image, &plan).unwrap();
         for bytes in [
-            &[0x2e, 0xa3, 3, 0, 0xc3][..],            // end of MOV and RET
-            &[0x2e, 0x89, 7, 0xc3],                   // indexed store
-            &[0xeb, 2, 0, 0, 0x2e, 0xa3, 3, 0, 0xc3], // starts in data, ends in code
+            &[0x2e, 0xa3, 3, 0, 0xc3][..],               // end of MOV and RET
+            &[0x2e, 0x89, 7, 0xc3],                      // indexed store
+            &[0xeb, 2, 0, 0, 0x2e, 0xa3, 3, 0, 0xc3],    // starts in data, ends in code
+            &[0xeb, 1, 0, 0x2e, 0xdd, 0x36, 2, 0, 0xc3], // FNSAVE
         ] {
             let (image, plan) = fixture(bytes);
             assert!(verify(&image, &plan).unwrap_err().contains("dynamic code"));

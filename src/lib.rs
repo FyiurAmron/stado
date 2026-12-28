@@ -12,6 +12,7 @@ mod data_transfer;
 mod decode;
 pub mod discover;
 pub mod emit;
+mod fpu;
 mod image;
 pub mod indirect;
 mod linked;

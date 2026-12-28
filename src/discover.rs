@@ -30,7 +30,7 @@ fn in_segment(seg: u16, at: usize) -> Option<Address> {
 // Borland and Microsoft linkers turn WAIT+ESC pairs into interrupts for the
 // x87 emulator. Return an equivalent x87 encoding for the decoder. It is one
 // byte shorter than the original because the WAIT is dropped.
-fn emulated(data: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn emulated(data: &[u8]) -> Option<Vec<u8>> {
     let (&[0xcd, n], rest) = data.split_first_chunk()? else {
         return None;
     };
@@ -110,7 +110,16 @@ fn decode_x86(cs: &Capstone, data: &[u8], at: usize) -> Option<Insn> {
             );
             arch.x86()?
                 .operands()
-                .map(|op| crate::operand::decode(op, pointer))
+                .map(|op| {
+                    let mut op = crate::operand::decode(op, pointer)?;
+                    // Capstone reports only the first dword of the x87 state.
+                    if let (Opcode::Fnsave | Opcode::Frstor, Op::Mem { width, .. }) =
+                        (opcode, &mut op)
+                    {
+                        *width = 94;
+                    }
+                    Some(op)
+                })
                 .collect::<Option<_>>()?
         }
     };
@@ -533,6 +542,7 @@ fn walk_from(
                 let targets = targets.into_iter().map(linear);
                 plan.indirect.entry(site).or_default().extend(targets);
             }
+            plan.x87 = plan.code.values().any(crate::fpu::required);
             return Ok((plan, error));
         }
     }

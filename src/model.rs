@@ -11,6 +11,8 @@ pub type Code = BTreeMap<usize, Insn>;
 #[derive(Default, Debug, Clone)]
 pub struct Plan {
     pub irq: bool,
+    /// The image computes with x87, so it needs a present coprocessor.
+    pub x87: bool,
     /// All CS values observed at explicit CS-relative memory accesses.
     pub cs_at: BTreeMap<usize, BTreeSet<u16>>,
     pub code: Code,

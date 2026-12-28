@@ -1,5 +1,5 @@
 //! Emit statements for a relocated instruction. The caller has advanced IP.
-use crate::{operand, Insn, Op, Opcode, Reg, Repeat, Size};
+use crate::{fpu, operand, Insn, Op, Opcode, Reg, Repeat, Size};
 
 fn far_transfer(call: bool, ops: &[Op]) -> Option<String> {
     let target = match ops {
@@ -70,6 +70,12 @@ fn port(op: &Op) -> Option<String> {
 }
 
 pub fn lower(i: &Insn) -> Option<String> {
+    lower_image(i, false)
+}
+
+/// `x87` selects a working coprocessor for the whole image (`Plan::x87`).
+/// Otherwise the presence probe must fail.
+pub fn lower_image(i: &Insn, x87: bool) -> Option<String> {
     if i.opcode == Opcode::Invalid
         || i.bytes.is_empty()
         || i.prefixes.lock
@@ -80,6 +86,11 @@ pub fn lower(i: &Insn) -> Option<String> {
     }
     if i.prefixes.operand == Size::Dword {
         return lower_dword(i);
+    }
+    if x87 {
+        if let Some(code) = fpu::lower(i) {
+            return Some(code);
+        }
     }
     if let Some(code) = crate::data_transfer::lower(i)
         .or_else(|| crate::alu::lower(i))
@@ -120,11 +131,11 @@ pub fn lower(i: &Insn) -> Option<String> {
             format!("i_{name}{suffix}({value});")
         }
         // No coprocessor is attached. The x87 presence probe leaves its
-        // sentinel word intact; do not generalize this to x87 arithmetic.
+        // sentinel word intact.
         (Opcode::Fninit, [])
         | (Opcode::Fnstcw, [Op::Mem { width: 2, .. }])
         | (Opcode::Wait, []) => "/* no x87 */".into(),
-        _ => string_op(i)?,
+        _ => return fpu::lower(i).or_else(|| Some(format!("{{ {} }}", string_op(i)?))),
     };
     Some(format!("{{ {body} }}"))
 }
@@ -218,9 +229,9 @@ mod tests {
 
     #[test]
     fn absent_x87_probe_only() {
-        assert!(emit(&[0xdb, 0xe3]).is_some());
-        assert!(emit(&[0xd9, 0x3f]).is_some());
-        assert!(emit(&[0xd9, 0xe8]).is_none());
+        for probe in [&[0xdb, 0xe3][..], &[0xd9, 0x3f], &[0x9b]] {
+            assert_eq!(emit(probe).unwrap(), "{ /* no x87 */ }");
+        }
         assert!(emit(&[0x66, 0x90]).is_none());
     }
 }
