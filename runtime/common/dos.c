@@ -42,21 +42,21 @@ static int key_ready(void)
     return pending != EOF || host_input_ready();
 }
 
+/* DOS returns an extended key as two bytes, zero and the scan code. */
+static int dos_key(void)
+{
+    int key = bios_key(0);
+    if (key > 255 && !(key & 255)) {
+        pending = key >> 8;
+        key = 0;
+    }
+    return key;
+}
+
 static int read_key(void)
 {
-    if (pending != EOF) {
-        int key = pending;
-        pending = EOF;
-        return key;
-    }
-    if (mouse_active()) {
-        int key = bios_key(0);
-        if (key > 255 && !(key & 255)) {
-            pending = key >> 8;
-            key = 0;
-        }
-        return key;
-    }
+    if (pending != EOF || mouse_active())
+        return dos_key();
     uint8_t c;
     ssize_t count;
     do {
@@ -72,14 +72,21 @@ static int read_key(void)
 static int bios_key(int peek)
 {
     static int after_cr;
-    if (pending != EOF)
-        return peek ? pending : read_key();
-    int key = bios_buffer(peek);
+    int key = pending;
+    if (key != EOF) {
+        if (!peek)
+            pending = EOF;
+        return key;
+    }
+    key = bios_buffer(peek);
     if (key != EOF)
         return key;
     if (!peek)
         video_present(); /* the read may block */
+    if (keyboard_hooked())
+        return EOF;
     key = backend_key(peek);
+    bios_shift();
     if (key == EOF)
         return EOF;
     if (after_cr && key == '\n')
@@ -92,6 +99,27 @@ static int bios_key(int peek)
     if (peek)
         pending = key;
     return key;
+}
+
+/* DOS and the BIOS wait for a key with interrupts enabled. Native code cannot
+   call a guest handler, so return zero if one has to run first. It returns to
+   0000:01nn, where dos_vector starts service nn again. */
+enum { AGAIN = 0x100 };
+static int interrupted;
+
+static int key_wait(uint8_t n)
+{
+    while (irq_image && bios_key(1) == EOF) {
+        sregs[CS] = 0;
+        ip = AGAIN + n;
+        IF = 1;
+        interrupted = service_irq();
+        if (interrupted)
+            return 0;
+        if (!wait_irq())
+            break;
+    }
+    return 1;
 }
 
 static void dos_service(void)
@@ -110,15 +138,14 @@ static void dos_service(void)
         exit(0);
     case 0x4c:
         exit(wregs[AX] & 0xff);
-    case 0x07: {
-        int key = bios_key(0);
-        if (key > 255 && !(key & 255))
-            pending = key >> 8;
-        SetModRMRegB(0, key);
+    case 0x07:
+        if (key_wait(0x21))
+            SetModRMRegB(0, dos_key());
         return;
-    }
     case 0x01:
     case 0x08:
+        if (mouse_active() && !key_wait(0x21))
+            return;
         SetModRMRegB(0, read_key());
         if (ah == 1)
             put_byte(0x21, wregs[AX]);
@@ -145,9 +172,11 @@ static void dos_service(void)
         }
         interrupt_error(0x21, "unterminated DOS string");
     case 0x0c:
-        pending = EOF;
-        while (bios_buffer(0) != EOF)
-            ;
+        if (sregs[CS] || ip < AGAIN) { /* not again */
+            pending = EOF;
+            while (bios_buffer(0) != EOF)
+                ;
+        }
         ah = wregs[AX];
         if (ah == 1 || (ah >= 6 && ah <= 8)) {
             SetModRMRegB(32, ah);
@@ -249,6 +278,8 @@ static void native_service(uint8_t n)
         return;
     case 0x16:
         if (ah == 0 || ah == 0x10) {
+            if (!key_wait(n))
+                return;
             int key = bios_key(0);
             if (key == EOF)
                 interrupt_error(n, "BIOS keyboard input unavailable");
@@ -262,6 +293,7 @@ static void native_service(uint8_t n)
             return;
         }
         if (ah == 2 || ah == 0x12) {
+            bios_shift();
             SetModRMRegB(0, GetMemAbsB(0x417));
             if (ah == 0x12)
                 SetModRMRegB(32, GetMemAbsB(0x418));
@@ -325,6 +357,10 @@ void dos_init(int argc, char **argv)
 static inline void service_return(uint8_t n)
 {
     native_service(n);
+    if (interrupted) { /* the frame stays for the next try */
+        interrupted = 0;
+        return;
+    }
     /* Only carry and zero are service results. Restore the other flags
        from the caller's saved word, including IF, TF and direction. */
     uint16_t saved = GetMemW(SS, wregs[SP] + 4);
@@ -338,10 +374,10 @@ static inline void service_return(uint8_t n)
 }
 
 /* Guest code can chain to a default vector by far call, jump or return.
-   Return zero if CS:IP is not one of the addresses set by the loader. */
+   Return zero if CS:IP is not an address set by the loader or key_wait. */
 int dos_vector(void)
 {
-    int service = !sregs[CS] && ip < 256 ? ip :
+    int service = !sregs[CS] && ip < 2 * AGAIN ? ip % AGAIN :
                   sregs[CS] == DUMMY_SEG && ip == DUMMY_OFF ? 0x28 : -1;
     if (service < 0)
         return 0;

@@ -73,7 +73,9 @@ backend_pcm
 backend_pcm_control
 backend_pcm_done
 backend_scan
+backend_shift
 backend_tone
+backend_wait
 EOF
 echo original > ORIGINAL
 ln ORIGINAL LINK.BIN

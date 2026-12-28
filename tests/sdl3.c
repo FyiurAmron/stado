@@ -274,6 +274,24 @@ static void grabbed(void)
     assert(total >= 398 && total <= 400);
     mouse_call(3);
     assert(wregs[CX] == 638 && wregs[DX] == 100);
+    /* DOS reads an extended key in two calls, after a status check too. */
+    for (int function = 6; function <= 8; ++function) {
+        event = (SDL_Event){.key = {.type = SDL_EVENT_KEY_DOWN, .key = SDLK_UP}};
+        assert(SDL_PushEvent(&event));
+        wregs[AX] = 0x0b00;
+        dos_interrupt(0x21);
+        assert((wregs[AX] & 255) == 0xff);
+        for (int part = 0; part < 2; ++part) {
+            wregs[AX] = function << 8 | 0x55;
+            wregs[DX] = 0xff;
+            dos_interrupt(0x21);
+            assert((wregs[AX] & 255) == (part ? 0x48 : 0));
+            assert(function != 6 || !ZF);
+        }
+        wregs[AX] = 0x0b00;
+        dos_interrupt(0x21);
+        assert(!(wregs[AX] & 255));
+    }
     puts("Grabbed mouse passed");
     exit(0);
 }
@@ -307,6 +325,30 @@ void tpc_run(void)
     arrow.key.key = SDLK_UP;
     assert(SDL_PushEvent(&arrow));
     assert(key(0) == 0x4800);
+    static const struct { SDL_Scancode scan; SDL_Keymod mod; int key; } commands[] = {
+        {SDL_SCANCODE_F1, 0, 0x3b00}, {SDL_SCANCODE_F10, SDL_KMOD_LSHIFT, 0x5d00},
+        {SDL_SCANCODE_S, SDL_KMOD_LALT, 0x1f00}, {SDL_SCANCODE_PAGEUP, 0, 0x4900},
+        {SDL_SCANCODE_DELETE, 0, 0x5300}, {SDL_SCANCODE_A, SDL_KMOD_LCTRL, 0x1e01},
+    };
+    for (unsigned i = 0; i < SDL_arraysize(commands); ++i) {
+        SDL_Event event = {.key = {.type = SDL_EVENT_KEY_DOWN}};
+        event.key.scancode = commands[i].scan;
+        event.key.mod = commands[i].mod;
+        assert(SDL_PushEvent(&event));
+        assert(key(0) == commands[i].key);
+    }
+    SDL_Event altgr = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_L}};
+    altgr.key.mod = SDL_KMOD_RALT;
+    SDL_Event alt = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_LALT}};
+    alt.key.mod = SDL_KMOD_LALT;
+    assert(SDL_PushEvent(&alt));
+    assert(SDL_PushEvent(&altgr));
+    assert(key(1) == -1 && key(1) == -1); /* gives text instead */
+    SDL_SetModState(SDL_KMOD_LALT | SDL_KMOD_RSHIFT);
+    wregs[AX] = 0x200;
+    dos_interrupt(0x16);
+    assert((wregs[AX] & 255) == 9 && mem[0x417] == 9);
+    SDL_SetModState(SDL_KMOD_NONE);
     wregs[AX] = 0x13;
     dos_interrupt(0x10);
     assert(mem[0x449] == 0x13 && GetMemAbsW(0x44a) == 40);
@@ -326,6 +368,39 @@ void tpc_run(void)
     if (down != 0x48 || up != 0xc8)
         fprintf(stderr, "Unexpected scan codes: %x %x\n", down, up);
     assert(down == 0x48 && up == 0xc8);
+    /* A hooked INT 9 gets keys before the BIOS, including function keys. */
+    SetMemAbsW(36, 0x55);
+    SetMemAbsW(38, TPC_LOAD);
+    SDL_Delay(2);
+    assert(!service_irq());
+    arrow.type = SDL_EVENT_KEY_DOWN;
+    arrow.key.scancode = SDL_SCANCODE_F1;
+    assert(SDL_PushEvent(&arrow));
+    wregs[AX] = 0x100;
+    dos_interrupt(0x16);
+    assert(ZF);
+    SDL_Delay(2);
+    ExpandFlags(0x202);
+    assert(service_irq() && ip == 0x55 && port_in(0x60) == 0x3b);
+    sregs[CS] = 0;
+    ip = 9;
+    assert(dos_vector()); /* the handler jumps to the BIOS */
+    wregs[AX] = 0x100;
+    dos_interrupt(0x16);
+    assert(!ZF && wregs[AX] == 0x3b00);
+    assert(key(0) == 0x3b00);
+    /* It also gets the key that ends a blocking read. */
+    arrow.key.scancode = SDL_SCANCODE_F2;
+    assert(SDL_PushEvent(&arrow));
+    irq_image = 1;
+    key(0);
+    assert(sregs[CS] == TPC_LOAD && ip == 0x55 && port_in(0x60) == 0x3c);
+    sregs[CS] = 0;
+    ip = 9;
+    assert(dos_vector() && dos_vector() && wregs[AX] == 0x3c00);
+    irq_image = 0;
+    SetMemAbsW(36, 9);
+    SetMemAbsW(38, 0);
     frames();
     pointer();
     wregs[AX] = 3;

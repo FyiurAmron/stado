@@ -37,5 +37,6 @@ static inline int host_set_time(int fd, time_t value)
     return futimens(fd, times);
 }
 int host_input_ready(void);
+int host_wait(void); /* see backend_wait */
 int host_bios_key(int peek);
 #endif

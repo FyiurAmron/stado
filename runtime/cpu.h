@@ -25,7 +25,9 @@ int video_service(uint8_t ah);
 void video_write(unsigned cell, uint16_t value);
 void video_byte(unsigned offset);
 extern unsigned irq_budget;
+extern int irq_image; /* set by images whose blocks call service_irq */
 int service_irq(void);
+int wait_irq(void);
 extern uint8_t mem[1u << 20];
 extern int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 extern uint16_t dta_seg, dta_off;
@@ -40,7 +42,9 @@ int dos_files(uint8_t ah);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);
 void bios_keyboard(void);
+void bios_shift(void);
 int bios_buffer(int peek);
+int keyboard_hooked(void);
 int dos_path(char *out, size_t cap, const char *guest, int create);
 int dos_paths(uint8_t ah);
 

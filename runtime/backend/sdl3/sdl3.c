@@ -258,19 +258,64 @@ void backend_cell(unsigned cell, uint16_t value)
 
 #include "mouse.h"
 
-int backend_scan(void)
+/* Set 1 code without the E0 prefix, or zero. */
+static int scan_code(unsigned s)
 {
-    static const uint8_t set1[] = {
-        [SDL_SCANCODE_ESCAPE]=1, [SDL_SCANCODE_RETURN]=28, [SDL_SCANCODE_SPACE]=57,
-        [SDL_SCANCODE_LCTRL]=29, [SDL_SCANCODE_RCTRL]=29, [SDL_SCANCODE_LALT]=56,
-        [SDL_SCANCODE_RALT]=56, [SDL_SCANCODE_LSHIFT]=42, [SDL_SCANCODE_RSHIFT]=54,
-        [SDL_SCANCODE_UP]=72, [SDL_SCANCODE_DOWN]=80, [SDL_SCANCODE_LEFT]=75,
-        [SDL_SCANCODE_RIGHT]=77, [SDL_SCANCODE_TAB]=15, [SDL_SCANCODE_BACKSPACE]=14,
+    static const uint8_t set1[SDL_SCANCODE_COUNT] = {
+        [SDL_SCANCODE_ESCAPE]=1, [SDL_SCANCODE_MINUS]=12, [SDL_SCANCODE_EQUALS]=13,
+        [SDL_SCANCODE_BACKSPACE]=14, [SDL_SCANCODE_TAB]=15, [SDL_SCANCODE_LEFTBRACKET]=26,
+        [SDL_SCANCODE_RIGHTBRACKET]=27, [SDL_SCANCODE_RETURN]=28, [SDL_SCANCODE_KP_ENTER]=28,
+        [SDL_SCANCODE_LCTRL]=29, [SDL_SCANCODE_RCTRL]=29, [SDL_SCANCODE_SEMICOLON]=39,
+        [SDL_SCANCODE_APOSTROPHE]=40, [SDL_SCANCODE_GRAVE]=41, [SDL_SCANCODE_LSHIFT]=42,
+        [SDL_SCANCODE_BACKSLASH]=43, [SDL_SCANCODE_COMMA]=51, [SDL_SCANCODE_PERIOD]=52,
+        [SDL_SCANCODE_SLASH]=53, [SDL_SCANCODE_KP_DIVIDE]=53, [SDL_SCANCODE_RSHIFT]=54,
+        [SDL_SCANCODE_KP_MULTIPLY]=55, [SDL_SCANCODE_LALT]=56, [SDL_SCANCODE_RALT]=56,
+        [SDL_SCANCODE_SPACE]=57, [SDL_SCANCODE_CAPSLOCK]=58, [SDL_SCANCODE_NUMLOCKCLEAR]=69,
+        [SDL_SCANCODE_SCROLLLOCK]=70, [SDL_SCANCODE_HOME]=71, [SDL_SCANCODE_KP_7]=71,
+        [SDL_SCANCODE_UP]=72, [SDL_SCANCODE_KP_8]=72, [SDL_SCANCODE_PAGEUP]=73,
+        [SDL_SCANCODE_KP_9]=73, [SDL_SCANCODE_KP_MINUS]=74, [SDL_SCANCODE_LEFT]=75,
+        [SDL_SCANCODE_KP_4]=75, [SDL_SCANCODE_KP_5]=76, [SDL_SCANCODE_RIGHT]=77,
+        [SDL_SCANCODE_KP_6]=77, [SDL_SCANCODE_KP_PLUS]=78, [SDL_SCANCODE_END]=79,
+        [SDL_SCANCODE_KP_1]=79, [SDL_SCANCODE_DOWN]=80, [SDL_SCANCODE_KP_2]=80,
+        [SDL_SCANCODE_PAGEDOWN]=81, [SDL_SCANCODE_KP_3]=81, [SDL_SCANCODE_INSERT]=82,
+        [SDL_SCANCODE_KP_0]=82, [SDL_SCANCODE_DELETE]=83, [SDL_SCANCODE_KP_PERIOD]=83,
     };
     static const uint8_t letters[] = {30,48,46,32,18,33,34,35,23,36,37,38,50,
                                       49,24,25,16,19,31,20,22,47,17,45,21,44};
-    if (!interactive)
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z)
+        return letters[s-SDL_SCANCODE_A];
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0)
+        return 2+s-SDL_SCANCODE_1;
+    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10)
+        return 59+s-SDL_SCANCODE_F1;
+    return s < SDL_arraysize(set1) ? set1[s] : 0;
+}
+
+/* BIOS key for a press that gives no text event, or zero. */
+static int command_key(const SDL_KeyboardEvent *key)
+{
+    SDL_Scancode s = key->scancode;
+    unsigned flags = 0;
+    if (key->mod & SDL_KMOD_RALT) /* AltGr selects text */
         return 0;
+    if (key->mod & SDL_KMOD_CTRL)
+        flags |= BIOS_CTRL;
+    if (key->mod & SDL_KMOD_LALT)
+        flags |= BIOS_ALT;
+    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10) {
+        if (key->mod & SDL_KMOD_SHIFT)
+            flags |= BIOS_SHIFT;
+    } else if (!flags && (s < SDL_SCANCODE_INSERT || s > SDL_SCANCODE_UP)) {
+        return 0;
+    }
+    int code = bios_translate(scan_code(s), flags);
+    return (code & 255) == ' ' ? 0 : code;
+}
+
+int backend_scan(void)
+{
+    if (!interactive)
+        return -1;
     open_window();
     SDL_Event event;
     SDL_PumpEvents();
@@ -280,18 +325,37 @@ int backend_scan(void)
         pointer_event(&event);
         if ((event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP) || event.key.repeat)
             continue;
-        unsigned s = event.key.scancode;
-        int code = s < SDL_arraysize(set1) ? set1[s] : 0;
-        if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z)
-            code = letters[s-SDL_SCANCODE_A];
-        if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0)
-            code = 2+s-SDL_SCANCODE_1;
-        if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10)
-            code = 59+s-SDL_SCANCODE_F1;
+        int code = scan_code(event.key.scancode);
         if (code)
             return code | (event.type == SDL_EVENT_KEY_UP ? 128 : 0);
     }
     return 0;
+}
+
+int backend_wait(void)
+{
+    if (!interactive)
+        return host_wait();
+    SDL_WaitEventTimeout(NULL, 1);
+    return 1;
+}
+
+int backend_shift(void)
+{
+    static const struct { SDL_Keymod mod; int flag; } bits[] = {
+        {SDL_KMOD_RSHIFT, BIOS_RSHIFT}, {SDL_KMOD_LSHIFT, BIOS_SHIFT},
+        {SDL_KMOD_CTRL, BIOS_CTRL}, {SDL_KMOD_ALT, BIOS_ALT},
+        {SDL_KMOD_SCROLL, BIOS_SCROLL}, {SDL_KMOD_NUM, BIOS_NUM},
+        {SDL_KMOD_CAPS, BIOS_CAPS},
+    };
+    if (!interactive)
+        return -1;
+    SDL_Keymod mod = SDL_GetModState();
+    int flags = 0;
+    for (unsigned i = 0; i < SDL_arraysize(bits); ++i)
+        if (mod & bits[i].mod)
+            flags |= bits[i].flag;
+    return flags;
 }
 
 int backend_key(int peek)
@@ -345,6 +409,9 @@ int backend_key(int peek)
             case SDLK_LEFT: return 0x4b00;
             case SDLK_RIGHT: return 0x4d00;
             }
+            int key = command_key(&event.key);
+            if (key)
+                return key;
         }
     }
 }

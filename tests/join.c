@@ -43,6 +43,7 @@ static void replace(const char *name)
 static void second(void)
 {
     check_image(1);
+    assert(!irq_image);
     assert(!memcmp(mem + TPC_PSP * 16 + 0x80, "\3abc\r", 5));
     assert(mem[0xa0000] == 42);
     replace("./j3.exe");
@@ -93,6 +94,7 @@ void tpc_run(void)
     if (!resumed++) {
         check_lookup();
         mem[0xa0000] = 42;
+        irq_image = 1;
         replace("C:\\j2.exe");
     }
     assert(resumed == 2 && mem[0xa0000] == 43);

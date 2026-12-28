@@ -151,6 +151,20 @@ int host_rename(const char *src, const char *dst) { return !MoveFileA(src, dst);
 
 int host_input_ready(void) { return _isatty(0) && _kbhit(); }
 
+/* Sleep(1) can take 16 ms, but is all there is before Windows 10. */
+int host_wait(void)
+{
+    static HANDLE timer;
+    LARGE_INTEGER due = {.QuadPart = -10000};
+    if (!timer)
+        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_ALL_ACCESS);
+    if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE) ||
+        WaitForSingleObject(timer, INFINITE))
+        Sleep(1);
+    return 1; /* host_bios_key exits at the end */
+}
+
 int host_bios_key(int peek)
 {
     if (_isatty(0)) {

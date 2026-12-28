@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[6], ip;
@@ -549,6 +550,38 @@ static void ticks_chain(void)
     assert(!service_irq());
 }
 
+/* A tick interrupts a wait for a key. The service starts again after it. */
+static void waits(void)
+{
+    static const struct { uint8_t n; uint16_t ax, result; } reads[] = {
+        {0x16, 0, 0x1e61}, {0x16, 0x1000, 0x1e61}, {0x21, 0x0700, 0x0761}, {0x21, 0x0c07, 0x0c61},
+    };
+    int input[2];
+    assert(!pipe(input) && dup2(input[0], STDIN_FILENO) == STDIN_FILENO);
+    irq_image = 1;
+    SetMemAbsW(4 * 0x1c, 0x123);
+    SetMemAbsW(4 * 0x1c + 2, 0x4000);
+    for (unsigned i = 0; i < sizeof reads / sizeof *reads; ++i) {
+        sregs[CS] = 0x3000;
+        ip = 5;
+        IF = 0;
+        wregs[AX] = reads[i].ax;
+        sample.tv_sec += 10;
+        dos_interrupt(reads[i].n);
+        assert(sregs[CS] == 0x4000 && ip == 0x123);
+        scan_code = 0x1e;
+        bios_keyboard(); /* the handler types a key */
+        ip = PopWord();
+        sregs[CS] = PopWord();
+        do_popf();
+        assert(IF && dos_vector() && !IF && wregs[AX] == reads[i].result);
+        assert(sregs[CS] == 0x3000 && ip == 5 && wregs[SP] == 0x100);
+    }
+    assert(write(input[1], "x", 1) == 1 && int16(0) == 'x');
+    SetMemAbsW(4 * 0x1c + 2, 0);
+    irq_image = 0;
+}
+
 int main(void)
 {
     cpu();
@@ -560,5 +593,6 @@ int main(void)
     vectors();
     video();
     ticks_chain();
+    waits();
     puts("Native CPU, arithmetic, string, clock and video tests passed.");
 }

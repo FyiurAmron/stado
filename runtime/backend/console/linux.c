@@ -93,7 +93,9 @@ int backend_key(int peek)
 #endif
     return host_bios_key(peek);
 }
-int backend_scan(void) { return 0; }
+int backend_scan(void) { return -1; }
+int backend_wait(void) { return host_wait(); }
+int backend_shift(void) { return -1; }
 void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
                    const uint32_t *palette)
 {

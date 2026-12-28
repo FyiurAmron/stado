@@ -13,6 +13,7 @@ void host_init(void);
 int host_clock(struct timespec *now);
 int host_set_time(int fd, time_t value);
 int host_input_ready(void);
+int host_wait(void); /* see backend_wait */
 int host_bios_key(int peek);
 static inline bool host_local(time_t stamp, struct tm *tm)
 {

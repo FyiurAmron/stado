@@ -8,7 +8,10 @@
 static uint8_t speaker, pic_mask, scan;
 static uint16_t divisor, pit_latch, timer;
 static int pit_high, pit_read_high, latched, speaker_high;
+static uint64_t tick; /* due time of the next one */
 unsigned irq_budget = 256;
+int irq_image;
+static int scans; /* the keyboard poll below has a scan code source */
 
 uint64_t clock_ns(void)
 {
@@ -22,13 +25,18 @@ uint64_t clock_ns(void)
    The interrupted CS:IP is a dispatch root, so guest IRET resumes there. */
 int service_irq(void)
 {
-    static uint64_t tick, clock, keyboard;
+    static uint64_t clock, keyboard;
     irq_budget = 256;
     uint64_t ns = clock_ns();
-    if (ns >= keyboard && !(pic_mask & 2) && GetMemAbsW(38)) {
+    if (!GetMemAbsW(38)) {
+        scans = 0;
+    } else if (ns >= keyboard && !(pic_mask & 2)) {
         keyboard = ns + 1000000;
+        if (!scans)
+            bios_shift(); /* the handler tracks changes from here */
         int key = backend_scan();
-        if (key) {
+        scans = key >= 0;
+        if (key > 0) {
             scan = key;
             dos_interrupt(9);
             return 1;
@@ -56,6 +64,20 @@ int service_irq(void)
         return 1;
     }
     return 0;
+}
+
+/* Sleep between polls of native code that waits for input, unless a tick is
+   due sooner. Return zero at the end of the input. */
+int wait_irq(void)
+{
+    return tick - clock_ns() < 1000000 || backend_wait();
+}
+
+/* A guest INT 9 handler sees every key first and passes it to the BIOS by
+   chaining. Reading backend_key() as well would steal keys from it. */
+int keyboard_hooked(void)
+{
+    return scans && GetMemAbsW(38);
 }
 
 static uint16_t pit_count(void)

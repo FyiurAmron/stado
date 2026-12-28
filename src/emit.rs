@@ -178,9 +178,9 @@ fn chains_vectors(plan: &Plan) -> bool {
         })
 }
 
-fn dispatch(starts: &BTreeSet<usize>, entry: usize, chains: bool, x87: bool, vga: bool) -> String {
+fn dispatch(starts: &BTreeSet<usize>, entry: usize, plan: &Plan, vga: bool) -> String {
     let mut out = HEADER.to_owned();
-    if x87 {
+    if plan.x87 {
         out.push_str(X87);
     }
     if vga {
@@ -210,7 +210,7 @@ void tpc_dispatch(void)
     );
     // VGA images also accept far calls to the native VBE window function.
     let vesa = if vga { " && !vesa_call()" } else { "" };
-    out.push_str(&if chains || vga {
+    out.push_str(&if chains_vectors(plan) || vga {
         "    while (at >= sizeof blocks / sizeof blocks[0] || !blocks[at]) {
         if (!dos_vector()VESA)
             tpc_trap(\"unknown indirect destination\", at);
@@ -232,7 +232,10 @@ void tpc_run(void)
 {
 ",
     );
-    if x87 {
+    if plan.irq {
+        out.push_str("    irq_image = 1;\n");
+    }
+    if plan.x87 {
         out.push_str("    fpu_init();\n");
     }
     jump(&mut out, starts, entry);
@@ -316,7 +319,7 @@ pub(crate) fn emit_named(
     }
     write(
         &out.join("blocks_dispatch.c"),
-        dispatch(&starts, entry, chains_vectors(plan), plan.x87, vga),
+        dispatch(&starts, entry, plan, vga),
     )
 }
 
@@ -379,19 +382,21 @@ mod tests {
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(c.contains("return b_3();"));
         assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, false, false);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, false);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
         assert!(table.contains("return b_0();"));
         assert!(!table.contains("dos_vector") && !table.contains("vga"));
         // PUSHF; CALL FAR [bx] can reach a default interrupt vector.
         assert!(!chains_vectors(&plan));
-        let (_, plan) = fixture(&[0x9c, 0xff, 0x1f, 0xcf]);
+        let (_, mut plan) = fixture(&[0x9c, 0xff, 0x1f, 0xcf]);
         assert!(chains_vectors(&plan));
-        let table = dispatch(&BTreeSet::from([0]), 0, true, false, false);
+        let table = dispatch(&BTreeSet::from([0]), 0, &plan, false);
         assert!(table.contains("if (!dos_vector())"));
-        assert!(!table.contains("vesa_call"));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, true, false, true);
+        assert!(!table.contains("vesa_call") && !table.contains("irq_image"));
+        plan.irq = true;
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, true);
+        assert!(table.contains("irq_image = 1;"));
         assert!(table.contains("vga_hooked_image = 1;"));
         assert!(table.contains("if (!dos_vector() && !vesa_call())"));
     }

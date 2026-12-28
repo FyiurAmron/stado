@@ -15,7 +15,19 @@ int backend_key(int peek);
    The palette is XRGB8888. NULL pixels leave graphics mode. */
 void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
                    const uint32_t *palette);
+/* Return the next set 1 scan code, or zero if there is none. Return -1 if the
+   backend only has translated or redirected input, which backend_key() reads. */
 int backend_scan(void);
+/* Sleep for a millisecond or until input arrives. Return zero at its end. */
+int backend_wait(void);
+
+/* Shift state bits at 0040:0017. */
+enum { BIOS_RSHIFT = 1, BIOS_SHIFT = 2, BIOS_CTRL = 4, BIOS_ALT = 8,
+       BIOS_SCROLL = 16, BIOS_NUM = 32, BIOS_CAPS = 64 };
+/* Current shift state, or -1 if unknown. */
+int backend_shift(void);
+/* Common code: INT 16h key for a set 1 press, or zero. */
+unsigned bios_translate(unsigned scan, unsigned flags);
 
 /* Optional devices. PCM bytes are unsigned mono and must be copied before
    returning. A zero length stops playback. Only the guest thread calls in. */

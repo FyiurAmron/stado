@@ -1,11 +1,13 @@
 /* BIOS keyboard interrupt: shift state and key buffer in the data area.
    Reached when an INT 9 handler chains to the default vector. */
 #include "cpu.h"
+#include "backend.h"
 #include <stdio.h>
 
 enum { FLAGS = 0x417, EXTENDED = 0x418, KEYPAD = 0x419, HEAD = 0x41a, TAIL = 0x41c,
        START = 0x480, END = 0x482, BDA = 0x400 };
-enum { RSHIFT = 1, LSHIFT = 2, CTRL = 4, ALT = 8, SCROLL = 16, NUM = 32, CAPS = 64 };
+enum { RSHIFT = BIOS_RSHIFT, LSHIFT = BIOS_SHIFT, CTRL = BIOS_CTRL, ALT = BIOS_ALT,
+       SCROLL = BIOS_SCROLL, NUM = BIOS_NUM, CAPS = BIOS_CAPS };
 
 static const char plain[] = "\0\0331234567890-=\b\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 static const char shifted[] = "\0\033!@#$%^&*()_+\b\0QWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
@@ -18,9 +20,13 @@ static uint16_t advance(uint16_t at)
 }
 
 /* INT 16h word: scan code in the high byte, character in the low byte. */
-static unsigned translate(unsigned scan, unsigned flags)
+unsigned bios_translate(unsigned scan, unsigned flags)
 {
     unsigned shift = (flags & (LSHIFT | RSHIFT)) != 0;
+    switch (scan) { /* shift and lock keys */
+    case 0x1d: case 0x2a: case 0x36: case 0x38: case 0x3a: case 0x45: case 0x46:
+        return 0;
+    }
     if (flags & ALT) {
         if (scan >= 2 && scan <= 13)
             return (scan + 0x76) << 8;
@@ -98,12 +104,20 @@ void bios_keyboard(void)
             SetMemAbsB(EXTENDED, down);
             return;
         }
-    unsigned key = scan & 0x80 ? 0 : translate(code, flags);
+    unsigned key = scan & 0x80 ? 0 : bios_translate(code, flags);
     uint16_t tail = GetMemAbsW(TAIL), next = advance(tail);
     if (!key || next == GetMemAbsW(HEAD))
         return;
     SetMemAbsW(BDA + tail, key);
     SetMemAbsW(TAIL, next);
+}
+
+/* A hooked INT 9 keeps the shift state itself. */
+void bios_shift(void)
+{
+    int flags = keyboard_hooked() ? -1 : backend_shift();
+    if (flags >= 0)
+        SetMemAbsB(FLAGS, flags);
 }
 
 int bios_buffer(int peek)

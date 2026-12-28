@@ -223,6 +223,7 @@ int main(int argc, char **argv)
         memset(wregs, 0, sizeof wregs);
         memset(high_words, 0, sizeof high_words);
         CF = PF = AF = ZF = SF = TF = DF = OF = 0;
+        irq_image = 0;
         dta_seg = TPC_PSP;
         dta_off = 0x80;
         char *args[] = {NULL, command_tail, NULL};
