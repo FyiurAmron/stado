@@ -16,6 +16,7 @@ the corpus item's directory takes the place of the template.
 | `fullscreen.key` | `STADO_FULLSCREEN_KEY` | any of `f11`, `alt+enter`, `win+enter`; or `none` | `f11 win+enter` |
 | `scale` | `STADO_SCALE` | `auto`, 1-16 (times 320x240) | `auto` |
 | `aspect` | `STADO_ASPECT` | `4:3`, `square` | `4:3` |
+| `filter` | `STADO_FILTER` | `nearest`, `xbr` | `nearest` |
 | `volume.fm` | `STADO_VOLUME_FM` | 0-100 | 100 |
 | `volume.digital` | `STADO_VOLUME_DIGITAL` | 0-100 | 100 |
 | `volume.speaker` | `STADO_VOLUME_SPEAKER` | 0-100 | 100 |
@@ -32,6 +33,10 @@ warning and are ignored.
   reserve Windows-key combinations, in which case only F11 works.
 - `aspect = square` affects modes with 200 or 400 lines, shown at 8:5. The
   other modes stay at 4:3.
+- `filter = xbr` smooths edges in graphics modes on the GPU. It selects SDL's
+  OpenGL renderer and needs OpenGL 3.0; otherwise the runner prints a warning
+  and uses `nearest`. The shader is Hyllian's xBR-lv2 multipass (MIT, see
+  [xbr.h](../runtime/backend/sdl3/xbr.h)).
 
 ## Gamepad keys
 

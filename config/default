@@ -15,6 +15,9 @@
 # 4:3, or square pixels in modes with 200 or 400 lines
 #aspect = 4:3
 
+# nearest, or xbr to smooth edges in graphics modes. xbr needs OpenGL 3.0.
+#filter = nearest
+
 # 0 to 100
 #volume.fm = 100
 #volume.digital = 100

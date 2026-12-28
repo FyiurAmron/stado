@@ -11,7 +11,7 @@ enum { PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH, PAD_UP, PAD_DOWN, PAD_LEFT, PAD
 static int scan_code(unsigned s);
 
 static struct {
-    int fullscreen, keys, scale, square, fm, digital, speaker, grab, console;
+    int fullscreen, keys, scale, square, filter, fm, digital, speaker, grab, console;
     int pad[PAD_CONTROLS]; /* SDL scancodes, or zero */
 } config = {.keys = KEY_F11 | KEY_WIN_ENTER, .fm = 100, .digital = 100, .speaker = 100};
 
@@ -25,6 +25,7 @@ static const struct {
     {"fullscreen.key", "STADO_FULLSCREEN_KEY", &config.keys, {0}, 0, -1},
     {"scale", "STADO_SCALE", &config.scale, {"auto"}, 1, 16},
     {"aspect", "STADO_ASPECT", &config.square, {"4:3", "square"}, 0, -1},
+    {"filter", "STADO_FILTER", &config.filter, {"nearest", "xbr"}, 0, -1},
     {"volume.fm", "STADO_VOLUME_FM", &config.fm, {0}, 0, 100},
     {"volume.digital", "STADO_VOLUME_DIGITAL", &config.digital, {0}, 0, 100},
     {"volume.speaker", "STADO_VOLUME_SPEAKER", &config.speaker, {0}, 0, 100},

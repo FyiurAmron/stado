@@ -41,10 +41,10 @@ void tpc_run(void)
     load(text);
     assert(!memcmp(&config, &defaults, sizeof config) && !getenv("STADO_MIDI"));
 
-    load("\xef\xbb\xbf" "Fullscreen = ON  # comment\r\n\r\nscale=3\r\naspect = Square\nconsole = keep\n"
+    load("\xef\xbb\xbf" "Fullscreen = ON  # comment\r\n\r\nscale=3\r\naspect = Square\nfilter = xBR\nconsole = keep\n"
          "fullscreen.key = alt+enter F11\nvolume.fm = 0\nmouse.grab = 1\nmidi = 128:0\n"
          "pad.south = Space\npad.l2 = left ctrl\npad.start = ESC\npad.up = Keypad 5");
-    assert(config.fullscreen == 1 && config.scale == 3 && config.square == 1 && config.console);
+    assert(config.fullscreen == 1 && config.scale == 3 && config.square == 1 && config.filter && config.console);
     assert(config.keys == (KEY_ALT_ENTER | KEY_F11) && !config.fm && config.grab == 1);
     assert(!strcmp(getenv("STADO_MIDI"), "128:0"));
     assert(config.pad[PAD_SOUTH] == SDL_SCANCODE_SPACE && config.pad[PAD_L2] == SDL_SCANCODE_LCTRL);

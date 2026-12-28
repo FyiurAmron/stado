@@ -2,7 +2,7 @@
 
 Graphics need `--backend sdl3`. Console backends exit with a diagnostic at
 the first frame. Every resolution fills a 4:3 area with nearest scaling.
-[Settings](config.md) cover fullscreen, window size and aspect.
+[Settings](config.md) cover fullscreen, window size, aspect and the xBR filter.
 On Windows, a console opened only for the runner closes once the window is in
 use, or waits for a key if the program ends before that. With `console = keep`,
 it always stays and waits. A shell's console is never closed.

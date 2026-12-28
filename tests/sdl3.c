@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 const char tpc_dir[] = ".";
 const uint8_t tpc_image[] = {0};
@@ -212,6 +213,39 @@ static void frames(void)
         assert(shown(1, 1) == 0xff0000 && shown(7, 1) == 0x00ff00);
         assert(shown(1, 7) == 0x0000ff && shown(7, 7) == 0xffffff);
     }
+}
+
+/* Same picture through the shader, or through the fallback without OpenGL. */
+static void filtered(void)
+{
+    frames();
+    int count;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    bool gl = !strcmp(SDL_GetRendererName(SDL_GetRenderer(windows[0])), "opengl");
+    SDL_free(windows);
+    assert(gl || !getenv("STADO_TEST_GL"));
+    /* A diagonal edge: an even step through the middle becomes a blend. */
+    static uint8_t pixels[16 * 12];
+    static const uint32_t colors[256] = {0x000000, 0xffffff};
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 16; ++x)
+            pixels[y * 16 + x] = x > y;
+    backend_frame(pixels, 16, 12, colors);
+    int blends = 0;
+    for (int i = 1; i < 8; ++i) {
+        for (int j = 1; j < 8; ++j) {
+            Uint32 c = shown(i, j);
+            blends += c && c != 0xffffff;
+        }
+    }
+    assert(gl ? blends > 0 : !blends);
+    /* Text after graphics: the shader must leave SDL's state usable. */
+    backend_frame(NULL, 0, 0, NULL);
+    for (int i = 0; i < 2000; ++i)
+        backend_cell(i, 0x2020);
+    backend_key(1);
+    printf("Filter passed (%s)\n", gl ? "OpenGL" : "fallback");
+    exit(0);
 }
 
 static void mouse_call(unsigned function)
@@ -438,6 +472,8 @@ void tpc_run(void)
     assert(key(1) == -1);
     if (getenv("STADO_MOUSE_GRAB"))
         grabbed();
+    if (getenv("STADO_FILTER"))
+        filtered();
     if (getenv("STADO_PAD_SOUTH"))
         pad_keys();
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};

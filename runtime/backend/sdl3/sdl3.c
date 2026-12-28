@@ -10,6 +10,7 @@
 #include <string.h>
 #include "nuked/opl3.h"
 #include "config.h"
+#include "xbr.h"
 
 enum { MIX_RATE = 48000 };
 
@@ -117,7 +118,18 @@ static void open_window(void)
     int width = config.scale ? config.scale * 320 : COLS * 16;
     int height = config.scale ? config.scale * 240 : ROWS * 24;
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | (config.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
-    if (!SDL_CreateWindowAndRenderer("stado", width, height, flags, &window, &renderer) ||
+    bool opened = false;
+    if (config.filter) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+        opened = SDL_CreateWindowAndRenderer("stado", width, height, flags, &window, &renderer);
+        SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
+        if (!opened || !xbr_init(renderer)) {
+            fprintf(stderr, "stado: no xbr filter: %s\n", SDL_GetError());
+            config.filter = 0;
+        }
+    }
+    if ((!opened &&
+         !SDL_CreateWindowAndRenderer("stado", width, height, flags, &window, &renderer)) ||
         !SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX) ||
         !SDL_StartTextInput(window))
@@ -134,7 +146,10 @@ static void present_graphics(void)
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
-    SDL_RenderTexture(renderer, screen, NULL, NULL);
+    SDL_FRect view;
+    if (!config.filter || !SDL_GetRenderLogicalPresentationRect(renderer, &view) ||
+        !xbr_draw(renderer, screen, &view))
+        SDL_RenderTexture(renderer, screen, NULL, NULL);
     SDL_RenderPresent(renderer);
     dirty = false;
 }

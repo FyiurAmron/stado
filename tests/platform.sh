@@ -108,6 +108,13 @@ for fixture in "${fixtures[@]}"; do
     fi
     if [[ $fixture == sdl3 ]]; then
         STADO_MOUSE_GRAB=1 "${launcher[@]}" "./$runner"
+        STADO_FILTER=xbr "${launcher[@]}" "./$runner"
+        if command -v xvfb-run >/dev/null; then
+            driver=x11
+            if [[ $target == windows ]]; then driver=windows; fi
+            STADO_FILTER=xbr STADO_TEST_GL=1 SDL_VIDEO_DRIVER=$driver \
+                xvfb-run -a -s '-screen 0 1280x1024x24' "${launcher[@]}" "./$runner"
+        fi
         STADO_PAD_SOUTH=space STADO_PAD_L1=space STADO_PAD_L2=alt \
             STADO_PAD_LEFT=left STADO_PAD_RIGHT=right STADO_PAD_UP=up STADO_PAD_DOWN=down \
             "${launcher[@]}" "./$runner"
