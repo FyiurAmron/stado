@@ -11,7 +11,10 @@ void backend_cursor(unsigned cell);
 void backend_cell(unsigned cell, uint16_t value);
 void backend_tone(uint16_t divisor);
 int backend_key(int peek);
-void backend_frame(const uint8_t *pixels, const uint32_t *palette);
+/* One 8-bit indexed frame, tightly packed and copied before returning.
+   The palette is XRGB8888. NULL pixels leave graphics mode. */
+void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
+                   const uint32_t *palette);
 int backend_scan(void);
 
 /* Optional devices. PCM bytes are unsigned mono and must be copied before

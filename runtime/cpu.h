@@ -64,6 +64,33 @@ static inline uint32_t cpu_address(uint16_t segment, uint16_t offset)
     return (segment * 16u + offset) & 0xfffffu;
 }
 
+#ifdef STADO_VGA
+#include "vga.h"
+/* This image programs planes or banks. Bytes go through in bus order, as
+   latches and read-modify-write sequences depend on it. */
+static inline uint8_t GetMemAbsB(uint32_t addr)
+{
+    addr &= 0xfffffu;
+    if (__builtin_expect(addr >> 16 == 0xa, 0) && vga_hook)
+        return vga_read((uint16_t)addr);
+    return mem[addr];
+}
+
+static inline void SetMemAbsB(uint32_t addr, uint8_t value)
+{
+    addr &= 0xfffffu;
+    if (__builtin_expect(addr >> 16 == 0xa, 0) && vga_hook)
+        vga_write((uint16_t)addr, value);
+    else
+        mem[addr] = value;
+}
+
+static inline uint16_t GetMemAbsW(uint32_t addr)
+{
+    uint8_t low = GetMemAbsB(addr);
+    return low | (GetMemAbsB(addr + 1) << 8);
+}
+#else
 static inline uint8_t GetMemAbsB(uint32_t addr)
 {
     return mem[addr & 0xfffffu];
@@ -78,6 +105,7 @@ static inline uint16_t GetMemAbsW(uint32_t addr)
 {
     return GetMemAbsB(addr) | (GetMemAbsB(addr + 1) << 8);
 }
+#endif
 
 static inline void SetMemAbsW(uint32_t addr, uint16_t value)
 {

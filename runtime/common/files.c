@@ -1,6 +1,7 @@
 /* INT 21h file services for one compiler process. */
 #define _POSIX_C_SOURCE 200809L
 #include "cpu.h"
+#include "vga.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -148,11 +149,15 @@ static int transfer(struct handle *h, bool writing)
     if (first > count)
         first = count;
     ssize_t n;
+    if (writing && vga_hook)
+        vga_fetch(start, count);
     do {
         n = host_transfer(h->fd, writing, mem + start, first, mem, count - first);
     } while (n < 0 && errno == EINTR);
     if (n < 0)
         return host_error();
+    if (!writing && vga_hook)
+        vga_store(start, n);
     wregs[AX] = n;
     return 0;
 }

@@ -29,29 +29,18 @@ If you're the copyright owner of any corpus file and wish to request its
 removal, simply open a [GitHub issue](https://github.com/FyiurAmron/stado/issues)
 with the relevant details.
 
-## Compatibility
-
-`stado` targets mainly command-line and text-mode programs used on hot paths
-of other projects. Currently, it supports integer and string operations,
-segmented memory, DOS files and directories, memory allocation, clocks, keyboard
-input and 80x25 color text output.
-
-Code must be discoverable before execution. Self-modifying code, runtime
-unpacking and overlays are unsupported. Programs that use graphics
-modes or other hardware services will require additional support.
-
 ## Targets and backends
 
-| Target | Backend | Text output | PC speaker | PCM | MIDI |
-| --- | --- | --- | --- | --- | --- |
-| Linux x64 | `mini` | ANSI terminal | None | None | None |
-| Win x64 | `mini` | Win32 console | None | None | None |
-| Linux x64 | `sys` | ANSI terminal | Console/bell | ALSA | ALSA |
-| Win x64 | `sys` | Win32 console | Bell | WinMM | WinMM |
-| Linux x64 | `sdl3` | SDL3 window | Square wave | SDL3 | ALSA |
-| Win x64 | `sdl3` | SDL3 window | Square wave | SDL3 | WinMM |
+| Target | Backend | Text output | Graphics | PC speaker | PCM | MIDI |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | `mini` | ANSI terminal | None | None | None | None |
+| Win x64 | `mini` | Win32 console | None | None | None | None |
+| Linux x64 | `sys` | ANSI terminal | None | Console/bell | ALSA | ALSA |
+| Win x64 | `sys` | Win32 console | None | Bell | WinMM | WinMM |
+| Linux x64 | `sdl3` | SDL3 window | VGA+VBE | Square wave | SDL3 | ALSA |
+| Win x64 | `sdl3` | SDL3 window | VGA+VBE | Square wave | SDL3 | WinMM |
 
-See [audio](docs/audio.md) configuration.
+See [audio](docs/audio.md) and [video](docs/video.md) configuration.
 
 The target and backend are selected at compile time. Generated C is independent
 of both. The runtime consists of a common library implementing DOS and BIOS
@@ -111,6 +100,7 @@ level (default `-O3`).
 3. The runtime maintains x86 registers, flags and guest memory. Interrupts
    invoke native services or branch to installed guest handlers.
 
+Self-modifying code, runtime unpacking and overlays are unsupported.
 Unsupported instructions and unresolved indirect sites stop generation.
 Discovery can miss individual destinations. A transfer to an uncompiled
 address or an unsupported runtime service prints registers and exits with

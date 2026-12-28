@@ -1,0 +1,26 @@
+# Video
+
+Graphics need `--backend sdl3`. Console backends exit with a diagnostic at
+the first frame. Every resolution fills a 4:3 area with nearest scaling.
+
+| Interface | Modes |
+| --- | --- |
+| INT 10h | `03h`, `0Dh`, `0Eh`, `10h`, `12h`, `13h` |
+| VGA registers | unchained 256-color, e.g. 320x240, 320x400, 360x480 |
+| VBE 1.2 | `100h`, `101h`, `103h`, `105h` (8-bit, 64 KiB window at `A000h`) |
+
+`common/vga.c` derives the frame size from CRTC, sequencer and graphics
+controller state. It covers write modes 0-3, read modes 0-1, latches, page
+flips, split screen and horizontal panning. Status port `3DAh` follows the
+programmed timing on the host clock. A retrace missed between two polls is
+reported once.
+
+Mode 13h is plain guest RAM. An image that loads sequencer or graphics
+controller ports, or a VBE mode set, as constants is translated with
+`STADO_VGA`: accesses to `A000h` then check for planar or banked storage,
+and block boundaries poll for frames. Other images keep direct memory
+access and stop with a diagnostic if they reach such a mode.
+
+BIOS font pointers return original 5x7 ASCII glyphs. Other characters are
+blank. CGA modes, text output in graphics modes, vertical fine scrolling,
+VBE 2.0 and SVGA chipset registers are not supported.

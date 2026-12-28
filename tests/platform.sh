@@ -13,7 +13,7 @@ work=$(mktemp -d "$here/build/tmp/platform.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
 runtime/build.sh "$target" "$backend" "$work"
-fixtures=(files)
+fixtures=(files vga)
 launcher=(timeout 10)
 if [[ $target == windows ]]; then
     export WINEPREFIX="$here/build/tmp/wine-platform" WINEDEBUG=-all
@@ -86,6 +86,8 @@ for fixture in "${fixtures[@]}"; do
         wrap=(-Wl,--wrap=OPL3_GenerateResampled)
     elif [[ $fixture == midi ]]; then
         wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
+    elif [[ $fixture == vga ]]; then
+        wrap=(-Wl,--wrap=backend_frame)
     fi
     "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
         "${wrap[@]}" libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"

@@ -164,11 +164,31 @@ fn emit_block(
     Ok(())
 }
 
-fn dispatch(starts: &BTreeSet<usize>, entry: usize, x87: bool) -> String {
+fn dispatch(starts: &BTreeSet<usize>, entry: usize, x87: bool, vga: bool) -> String {
     let mut out = HEADER.to_owned();
     if x87 {
         out.push_str(X87);
     }
+    // Tell the runtime that planes are reachable, and accept far calls to
+    // the native VBE window function.
+    let miss = if vga {
+        out.push_str(
+            "#include \"vga.h\"
+
+__attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; }
+
+",
+        );
+        "{
+        if (vesa_call()) {
+            __attribute__((musttail)) return tpc_dispatch();
+        }
+        tpc_trap(\"unknown indirect destination\", at);
+    }"
+    } else {
+        "
+        tpc_trap(\"unknown indirect destination\", at);"
+    };
     for at in starts {
         writeln!(out, "extern void b_{at:x}(void);").unwrap();
     }
@@ -182,8 +202,14 @@ fn dispatch(starts: &BTreeSet<usize>, entry: usize, x87: bool) -> String {
 void tpc_dispatch(void)
 {
     unsigned at = (sregs[CS] - TPC_LOAD) * 16u + ip;
-    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])
-        tpc_trap(\"unknown indirect destination\", at);
+    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])",
+    );
+    if vga {
+        out.push(' ');
+    }
+    out.push_str(miss);
+    out.push_str(
+        "
     __attribute__((musttail)) return blocks[at]();
 }
 
@@ -250,6 +276,10 @@ pub(crate) fn emit_named(
     }) {
         header.push_str("#define STADO_VIDEO_BYTES 1\n");
     }
+    let vga = crate::vga::hooks_memory(&plan.code);
+    if vga {
+        header.push_str("#define STADO_VGA 1\n");
+    }
     header.push_str(HEADER);
     if plan.x87 {
         header.push_str(X87);
@@ -263,7 +293,7 @@ pub(crate) fn emit_named(
     }
     write(
         &out.join("blocks_dispatch.c"),
-        dispatch(&starts, entry, plan.x87),
+        dispatch(&starts, entry, plan.x87, vga),
     )
 }
 
@@ -326,10 +356,14 @@ mod tests {
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(c.contains("return b_3();"));
         assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, false);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
         assert!(table.contains("return b_0();"));
+        assert!(!table.contains("vga"));
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, false, true);
+        assert!(table.contains("vga_hooked_image = 1;"));
+        assert!(table.contains("if (vesa_call()) {"));
     }
 
     #[test]

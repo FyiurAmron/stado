@@ -137,6 +137,46 @@ static void joystick(void)
     assert(port_in(0x201) == 0xff);
 }
 
+/* Read a presented frame back. X and Y are eighths of the 4:3 picture. */
+static Uint32 shown(int x, int y)
+{
+    int count;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    SDL_Renderer *renderer = SDL_GetRenderer(windows[0]);
+    SDL_free(windows);
+    SDL_FRect view;
+    int w, h;
+    SDL_RendererLogicalPresentation mode;
+    assert(SDL_GetRenderLogicalPresentationRect(renderer, &view));
+    assert(SDL_GetRenderLogicalPresentation(renderer, &w, &h, &mode));
+    assert(SDL_fabsf(view.w * 3 - view.h * 4) < 4);
+    SDL_Rect at = {view.x + view.w * x / 8, view.y + view.h * y / 8, 1, 1};
+    SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    SDL_Surface *copy = SDL_RenderReadPixels(renderer, &at);
+    SDL_SetRenderLogicalPresentation(renderer, w, h, mode);
+    Uint8 r, g, b;
+    assert(copy && SDL_ReadSurfacePixel(copy, 0, 0, &r, &g, &b, NULL));
+    SDL_DestroySurface(copy);
+    return r << 16 | g << 8 | b;
+}
+
+/* The texture follows size changes, and each size fills the same area. */
+static void frames(void)
+{
+    static uint8_t pixels[1024 * 768];
+    static const uint32_t colors[256] = {0xff0000, 0x00ff00, 0x0000ff, 0xffffff};
+    static const int sizes[][2] = {{320, 200}, {360, 480}, {1024, 768}, {320, 400}, {320, 200}};
+    for (unsigned i = 0; i < SDL_arraysize(sizes); ++i) {
+        int w = sizes[i][0], h = sizes[i][1];
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                pixels[y * w + x] = (y >= h / 2) * 2 + (x >= w / 2);
+        backend_frame(pixels, w, h, colors);
+        assert(shown(1, 1) == 0xff0000 && shown(7, 1) == 0x00ff00);
+        assert(shown(1, 7) == 0x0000ff && shown(7, 7) == 0xffffff);
+    }
+}
+
 static int key(int peek)
 {
     wregs[AX] = peek << 8;
@@ -183,6 +223,7 @@ void tpc_run(void)
     if (down != 0x48 || up != 0xc8)
         fprintf(stderr, "Unexpected scan codes: %x %x\n", down, up);
     assert(down == 0x48 && up == 0xc8);
+    frames();
     wregs[AX] = 3;
     dos_interrupt(0x10);
     assert(mem[0x449] == 3);

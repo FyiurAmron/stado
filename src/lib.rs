@@ -24,6 +24,7 @@ mod pointers;
 pub mod reloc;
 pub mod seam;
 pub mod verify;
+mod vga;
 mod x86;
 
 pub use image::{Image, Insn, Op};

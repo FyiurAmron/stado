@@ -27,7 +27,7 @@ static struct {
 } pcm;
 static uint16_t cells[ROWS * COLS];
 static unsigned cursor;
-static bool interactive, dirty;
+static bool interactive, dirty, graphics;
 static Uint64 last_frame;
 
 static _Noreturn void fail(const char *what)
@@ -78,38 +78,52 @@ static void open_window(void)
         fail("text window");
 }
 
-void backend_frame(const uint8_t *pixels, const uint32_t *palette)
+static void present_graphics(void)
+{
+    /* Every VGA geometry fills the same 4:3 tube. */
+    SDL_SetRenderLogicalPresentation(renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderTexture(renderer, screen, NULL, NULL);
+    SDL_RenderPresent(renderer);
+    dirty = false;
+}
+
+void backend_frame(const uint8_t *pixels, unsigned width, unsigned height,
+                   const uint32_t *palette)
 {
     if (!interactive)
         return;
     open_window();
+    graphics = pixels != NULL;
     if (!pixels) {
         SDL_SetRenderLogicalPresentation(renderer, COLS * 8, ROWS * 12,
                                          SDL_LOGICAL_PRESENTATION_LETTERBOX);
         dirty = true;
         return;
     }
+    if (screen && ((unsigned)screen->w != width || (unsigned)screen->h != height)) {
+        SDL_DestroyTexture(screen);
+        screen = NULL;
+    }
     if (!screen) {
         screen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888,
-                                   SDL_TEXTUREACCESS_STREAMING, 320, 200);
+                                   SDL_TEXTUREACCESS_STREAMING, width, height);
         if (!screen)
             fail("VGA texture");
         SDL_SetTextureScaleMode(screen, SDL_SCALEMODE_NEAREST);
     }
-    SDL_SetRenderLogicalPresentation(renderer, 320, 240, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     void *base;
     int pitch;
     if (!SDL_LockTexture(screen, NULL, &base, &pitch))
         fail("VGA upload");
-    for (unsigned y = 0; y < 200; y++) {
-        uint32_t *row = (uint32_t *)((uint8_t *)base + pitch*y);
-        for (unsigned x = 0; x < 320; x++)
-            row[x] = palette[pixels[320*y+x]];
+    for (unsigned y = 0; y < height; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)base + pitch * y);
+        for (unsigned x = 0; x < width; x++)
+            row[x] = palette[*pixels++];
     }
     SDL_UnlockTexture(screen);
-    SDL_RenderTexture(renderer, screen, NULL, NULL);
-    SDL_RenderPresent(renderer);
-    dirty = false;
+    present_graphics();
 }
 
 static void color(unsigned index)
@@ -202,6 +216,10 @@ static void present(bool force)
 {
     if (!dirty || (!force && SDL_GetTicks() - last_frame < 16))
         return;
+    if (graphics) {
+        present_graphics();
+        return;
+    }
     color(0);
     SDL_RenderClear(renderer);
     for (unsigned i = 0; i < ROWS * COLS; ++i) {

@@ -1,57 +1,39 @@
 #include "cpu.h"
 #include "backend.h"
-#include "devices.h"
-#include "host.h"
+#include "vga.h"
 #include <stdio.h>
 
-static int terminal, next_cell = -1;
-static uint8_t crtc, speaker, retrace, pic_mask;
-static uint16_t divisor;
-static uint16_t pit_latch;
-static int pit_high, pit_read_high, latched;
-static uint16_t timer;
-static uint8_t scan, dac, component;
-static uint32_t palette[256];
-unsigned irq_budget = 256;
+int video_terminal;
+static int next_cell = -1;
 
-/* Translations that install hardware handlers poll at block boundaries.
-   The interrupted CS:IP is a dispatch root, so guest IRET resumes there. */
-int service_irq(void)
+/* The frame is complete here and still indexed. Draw overlays, such as a
+   software mouse cursor, on pixels before handing it to the backend. */
+void video_present(void)
 {
-    static uint64_t frame, tick, keyboard;
-    struct timespec now;
-    irq_budget = 256;
-    if (host_clock(&now))
-        return 0;
-    uint64_t ns = now.tv_sec * 1000000000ULL + now.tv_nsec;
-    if (ns >= keyboard && !(pic_mask & 2) && GetMemAbsW(38)) {
-        keyboard = ns + 1000000;
-        int key = backend_scan();
-        if (key) {
-            scan = key;
-            dos_interrupt(9);
-            return 1;
-        }
-    }
-    if (ns >= frame && mem[0x449] == 0x13) {
-        frame = ns + 14285714;
-        backend_frame(mem + 0xa0000, palette);
-    }
-    if (!(pic_mask & 0x80) && GetMemAbsW(4 * 15 + 2) && sound_irq()) {
-        dos_interrupt(15); /* master PIC IRQ7 */
-        return 1;
-    }
-    if (ns >= tick && !(pic_mask & 1) && GetMemAbsW(34)) {
-        tick = ns + (timer ? timer : 65536ULL)*1000000000ULL/1193182;
-        dos_interrupt(8);
-        return 1;
-    }
-    return 0;
+    unsigned width, height;
+    const uint32_t *palette;
+    uint8_t *pixels = vga_compose(&width, &height, &palette);
+    if (pixels)
+        backend_frame(pixels, width, height, palette);
+}
+
+/* Present at most 70 times a second, from whichever poll comes first. */
+void video_refresh(void)
+{
+    static uint64_t next;
+    if (!video_graphics())
+        return;
+    uint64_t ns = clock_ns();
+    if (ns < next)
+        return;
+    next = ns + 14285714;
+    video_present();
 }
 
 void video_init(void)
 {
-    terminal = backend_init();
+    video_terminal = backend_init();
+    vga_mode(3);
     SetMemAbsB(0x449, 3);
     SetMemAbsW(0x44a, COLS);
     SetMemAbsW(0x450, 0);
@@ -62,18 +44,18 @@ void video_init(void)
         SetMemAbsW(PAGE + i * 2, 0x720);
 }
 
-static void cursor(unsigned cell)
+void video_cursor(unsigned cell)
 {
-    if (terminal)
+    if (video_terminal)
         backend_cursor(cell);
     fflush(stdout);
 }
 
 /* Direct Crt STOSW and BIOS writes share the same color text page.
-   Redirected output is a transcript of writes, without terminal escapes. */
+   Redirected output is a transcript of writes, without video_terminal escapes. */
 void video_write(unsigned cell, uint16_t value)
 {
-    if (terminal) {
+    if (video_terminal) {
         backend_cell(cell, value);
         return;
     }
@@ -86,7 +68,7 @@ void video_write(unsigned cell, uint16_t value)
 
 void video_byte(unsigned offset)
 {
-    if (terminal || !(offset & 1))
+    if (video_terminal || !(offset & 1))
         video_write(offset / 2, GetMemAbsW(PAGE + (offset & ~1u)));
 }
 
@@ -108,15 +90,179 @@ static void scroll(int down, int count)
                 v = GetMemAbsW(PAGE + 2 * (src * COLS + x));
             int cell = y * COLS + x;
             SetMemAbsW(PAGE + 2 * cell, v);
-            if (terminal)
+            if (video_terminal)
                 video_write(cell, v);
         }
     }
-    if (terminal)
-        cursor(mem[0x451] * COLS + mem[0x450]);
+    if (video_terminal)
+        video_cursor(mem[0x451] * COLS + mem[0x450]);
     next_cell = -1;
-    if (!terminal)
+    if (!video_terminal)
         putchar('\n');
+}
+
+static int set_mode(uint8_t al)
+{
+    static const struct { uint8_t mode, columns, rows, height; } modes[] = {
+        {0x0d, 40, 25, 8}, {0x0e, 80, 25, 8}, {0x10, 80, 25, 14}, {0x12, 80, 30, 16},
+        {0x13, 40, 25, 8},
+    };
+    uint8_t mode = al & 0x7f;
+    if (mode == 3) {
+        if (video_graphics())
+            backend_frame(NULL, 0, 0, NULL);
+        vga_mode(3);
+        SetMemAbsB(0x449, 3);
+        SetMemAbsW(0x44a, COLS);
+        SetMemAbsW(0x450, 0);
+        SetMemAbsB(0x484, ROWS - 1);
+        SetMemAbsW(0x485, 16);
+        if (!(al & 0x80)) {
+            for (unsigned i = 0; i < ROWS * COLS; ++i) {
+                SetMemAbsW(PAGE + i * 2, 0x720);
+                if (video_terminal)
+                    backend_cell(i, 0x720);
+            }
+        }
+        video_cursor(0);
+        return 1;
+    }
+    for (unsigned i = 0; i < sizeof modes / sizeof *modes; ++i) {
+        if (modes[i].mode != mode)
+            continue;
+        vga_mode(mode);
+        if (!(al & 0x80))
+            vga_clear();
+        SetMemAbsB(0x449, mode);
+        SetMemAbsW(0x44a, modes[i].columns);
+        SetMemAbsW(0x450, 0);
+        SetMemAbsB(0x484, modes[i].rows - 1);
+        SetMemAbsW(0x485, modes[i].height);
+        vga_font_vectors(modes[i].height);
+        return 1;
+    }
+    return 0;
+}
+
+/* INT 10h AH=0Ch and 0Dh. Go through the bus like the BIOS does, then
+   restore the registers a guest may have programmed. */
+static int pixel(int write)
+{
+    unsigned x = wregs[CX], y = wregs[DX];
+    uint8_t color = wregs[AX];
+    if (vga.vesa_mode) {
+        uint32_t at = (vga.start + y * vga.pitch + x) % SVGA_SIZE;
+        if (write)
+            svga_memory[at] = color;
+        else
+            SetModRMRegB(0, svga_memory[at]);
+        return 1;
+    }
+    if (!video_graphics())
+        return 0;
+    if (!vga_hook) { /* plain mode 13h */
+        uint32_t at = 0xa0000 + (uint16_t)(y * 320 + x);
+        if (write)
+            SetMemAbsB(at, color);
+        else
+            SetModRMRegB(0, GetMemAbsB(at));
+        return 1;
+    }
+    struct vga_state saved = vga;
+    int packed = vga.gc[5] & 0x40, chain = vga.seq[4] & 8;
+    uint16_t at = y * vga.crtc[0x13] * 2 * (chain ? 4 : 1) + x / (chain ? 1 : packed ? 4 : 8);
+    uint8_t result = 0;
+    vga.gc[3] = write && !packed && (color & 0x80) ? 0x18 : 0;
+    vga.gc[7] = 15;
+    if (packed) {
+        vga.seq[2] = chain ? 15 : 1 << (x & 3);
+        vga.gc[4] = x & 3;
+        vga.gc[8] = 0xff;
+        vga.gc[5] = 0x40;
+        vga.gc[1] = 0;
+        if (write)
+            vga_write(at, color);
+        else
+            result = vga_read(at);
+    } else {
+        uint8_t bit = 0x80 >> (x & 7);
+        vga.seq[2] = 15;
+        vga.gc[8] = bit;
+        vga.gc[5] = 2;
+        for (unsigned p = 0; p < 4; ++p) {
+            vga.gc[4] = p;
+            result |= !!(vga_read(at) & bit) << p;
+        }
+        if (write)
+            vga_write(at, color & 15);
+    }
+    vga = saved;
+    if (!write)
+        SetModRMRegB(0, result);
+    return 1;
+}
+
+/* INT 10h AH=10h */
+static int palette_service(uint8_t al)
+{
+    uint8_t bl = wregs[BX], bh = wregs[BX] >> 8;
+    uint32_t at = cpu_address(sregs[ES], wregs[DX]);
+    unsigned first = wregs[BX], count = wregs[CX];
+    switch (al) {
+    case 0:
+        if (bl < sizeof vga.attr)
+            vga.attr[bl] = bh;
+        break;
+    case 1: vga.attr[0x11] = bh; break;
+    case 2:
+        for (unsigned i = 0; i < 16; ++i)
+            vga.attr[i] = GetMemAbsB(at + i);
+        vga.attr[0x11] = GetMemAbsB(at + 16);
+        break;
+    case 3: vga.attr[0x10] = (vga.attr[0x10] & ~8) | (bl & 1) << 3; break;
+    case 7: SetModRMRegB(56, bl < sizeof vga.attr ? vga.attr[bl] : 0); break;
+    case 8: SetModRMRegB(56, vga.attr[0x11]); break;
+    case 9:
+        for (unsigned i = 0; i < 16; ++i)
+            SetMemAbsB(at + i, vga.attr[i]);
+        SetMemAbsB(at + 16, vga.attr[0x11]);
+        break;
+    case 0x10: vga_set_dac(bl, wregs[DX] >> 8, wregs[CX] >> 8, wregs[CX]); break;
+    case 0x12:
+        for (unsigned i = 0; i < count && i < 256; ++i, at += 3)
+            vga_set_dac(first + i, GetMemAbsB(at), GetMemAbsB(at + 1), GetMemAbsB(at + 2));
+        break;
+    case 0x13:
+        if (!bl)
+            vga.attr[0x10] = (vga.attr[0x10] & 0x7f) | bh << 7;
+        else
+            vga.attr[0x14] = vga.attr[0x10] & 0x80 ? bh & 15 : (bh & 3) << 2;
+        break;
+    case 0x15: {
+        const uint8_t *c = vga.dac + 3 * bl;
+        SetModRMRegB(48, c[0]);
+        wregs[CX] = c[1] << 8 | c[2];
+        break;
+    }
+    case 0x17:
+        for (unsigned i = 0; i < 3 * count && i < 768; ++i)
+            SetMemAbsB(at + i, vga.dac[(3 * first + i) % 768]);
+        break;
+    case 0x18: vga.dac_mask = bl; break;
+    case 0x19: SetModRMRegB(24, vga.dac_mask); break;
+    case 0x1a:
+        wregs[BX] = vga.attr[0x10] & 0x80 ? vga.attr[0x14] << 8 | 1 : (vga.attr[0x14] >> 2) << 8;
+        break;
+    case 0x1b:
+        for (unsigned i = 0; i < count && i < 256; ++i) {
+            const uint8_t *c = vga.dac + 3 * ((first + i) & 255);
+            uint8_t gray = (c[0] * 77 + c[1] * 151 + c[2] * 28 + 128) >> 8;
+            vga_set_dac(first + i, gray, gray, gray);
+        }
+        break;
+    default: return 0;
+    }
+    return 1;
 }
 
 int video_service(uint8_t ah)
@@ -125,44 +271,27 @@ int video_service(uint8_t ah)
     uint8_t al = wregs[AX];
     switch (ah) {
     case 0:
-        if ((al & 0x7f) == 0x13) {
-            SetMemAbsB(0x449, 0x13);
-            SetMemAbsW(0x44a, 40);
-            if (!(al & 0x80))
-                for (unsigned i = 0; i < 65536; ++i)
-                    mem[0xa0000+i] = 0;
-            break;
-        }
-        if ((al & 0x7f) != 3)
-            return 0;
-        if (mem[0x449] == 0x13)
-            backend_frame(NULL, NULL);
-        SetMemAbsB(0x449, 3);
-        SetMemAbsW(0x44a, COLS);
-        SetMemAbsW(0x450, 0);
-        if (!(al & 0x80)) {
-            for (unsigned i = 0; i < ROWS * COLS; ++i) {
-                SetMemAbsW(PAGE + i * 2, 0x720);
-                if (terminal)
-                    backend_cell(i, 0x720);
-            }
-        }
-        cursor(0);
-        break;
+        return set_mode(al);
     case 0x12:
-        if ((uint8_t)wregs[BX] == 0x31) {
+        switch ((uint8_t)wregs[BX]) {
+        case 0x36:
+            vga.seq[1] = (vga.seq[1] & ~0x20) | (al & 1) << 5;
+            /* fall through */
+        case 0x30: case 0x31: case 0x32: case 0x33: case 0x34:
+            /* scan lines, default palette, addressing, gray, cursor */
             SetModRMRegB(0, 0x12);
-            break;
+            return 1;
+        case 0x10: break;
+        default: return 0;
         }
-        if ((uint8_t)wregs[BX] != 0x10)
-            return 0;
         wregs[BX] = 3; /* color, 256 KiB */
         wregs[CX] = 9;
         break;
     case 0x1a:
-        if (al != 0)
+        if (al > 1)
             return 0;
-        wregs[BX] = 8; /* VGA color */
+        if (!al)
+            wregs[BX] = 8; /* VGA color */
         SetModRMRegB(0, 0x1a);
         break;
     case 1:
@@ -170,7 +299,7 @@ int video_service(uint8_t ah)
         break;
     case 2:
         SetMemAbsW(0x450, wregs[DX]);
-        cursor(mem[0x451] * COLS + mem[0x450]);
+        video_cursor(mem[0x451] * COLS + mem[0x450]);
         break;
     case 3:
         wregs[DX] = GetMemAbsW(0x450);
@@ -196,126 +325,24 @@ int video_service(uint8_t ah)
     case 0x11:
         if (al != 0x30)
             return 0;
-        wregs[CX] = 16;
-        SetModRMRegB(16, ROWS - 1);
+        wregs[CX] = video_graphics() ? GetMemAbsW(0x485) : 16;
+        SetModRMRegB(16, video_graphics() ? GetMemAbsB(0x484) : ROWS - 1);
+        vga_font(wregs[BX] >> 8);
+        break;
+    case 0x0b:
+        if (!(wregs[BX] >> 8))
+            vga.attr[0x11] = wregs[BX];
+        break;
+    case 0x0c: case 0x0d:
+        return pixel(ah == 0x0c);
+    case 0x10:
+        return palette_service(al);
+    case 0x4f:
+        return vesa_service(al);
+    case 0x5f: case 0x6f: /* vendor BIOS probes: registers stay unchanged */
         break;
     default:
         return 0;
     }
     return 1;
-}
-
-static uint16_t pit_count(void)
-{
-    struct timespec now;
-    if (host_clock(&now))
-        tpc_trap("PIT clock unavailable", (sregs[CS] - TPC_LOAD) * 16u + ip);
-    uint64_t ticks = now.tv_sec * 1193182ULL + now.tv_nsec * 1193182ULL / 1000000000;
-    unsigned period = timer ? timer : 65536;
-    return period - ticks % period;
-}
-
-static int device_port(uint16_t port)
-{
-    /* Allow probing reset, data and status at alternative SB bases. */
-    if (port >= 0x210 && port < 0x300) {
-        switch (port & 15) {
-        case 6: case 10: case 12: case 14: return 1;
-        }
-    }
-    return port == 0x330 || port == 0x331 ||
-           (port >= 0x220 && port <= 0x22f) || port == 0x201 ||
-           port == 0x388 || port == 0x389;
-}
-
-uint8_t port_in(uint16_t port)
-{
-    if (device_port(port))
-        return device_read(port);
-    switch (port) {
-    case 0x21: return pic_mask;
-    case 0x60: return scan;
-    case 0x3c9: {
-        uint8_t v = palette[dac] >> (16-8*component);
-        if (++component == 3) { component = 0; ++dac; }
-        return v >> 2;
-    }
-    case 0x40: {
-        uint16_t count = latched ? pit_latch : pit_count();
-        pit_read_high ^= 1;
-        if (!pit_read_high)
-            latched = 0;
-        return pit_read_high ? count : count >> 8;
-    }
-    case 0x61: return speaker;
-    case 0x3da: return retrace ^= 9; /* alternating display-enable/retrace phases */
-    default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
-    }
-}
-
-void port_out(uint16_t port, uint8_t value)
-{
-    static uint16_t position;
-    static int high;
-    if (device_port(port)) {
-        device_write(port, value);
-        return;
-    }
-    switch (port) {
-    case 0x3c7: case 0x3c8: dac = value; component = 0; return;
-    case 0x3c9: {
-        unsigned shift = 16-8*component;
-        palette[dac] = (palette[dac] & ~(255u << shift)) | ((value & 63u)*255/63 << shift);
-        if (++component == 3) { component = 0; ++dac; }
-        return;
-    }
-    case 0x20: return;
-    case 0x21: pic_mask = value; return;
-    case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
-        device_write(port, value);
-        return;
-    case 0x40:
-        if (pit_high)
-            timer = (timer & 255) | value << 8;
-        else
-            timer = value;
-        pit_high = !pit_high;
-        return;
-    case 0x3d4: crtc = value; return;
-    case 0x3d5:
-        if (crtc == 14)
-            position = value << 8;
-        else if (crtc == 15)
-            cursor((position & 0xff00) | value);
-        return;
-    case 0x61:
-        if (terminal && (speaker & 3) == 3 && (value & 3) != 3)
-            backend_tone(0);
-        speaker = value;
-        return;
-    case 0x43:
-        if (value == 0x36 || value == 0x34) {
-            pit_high = pit_read_high = latched = 0;
-            return;
-        }
-        if (value == 0) {
-            pit_latch = pit_count();
-            latched = 1;
-            pit_read_high = 0;
-            return;
-        }
-        high = 0;
-        return;
-    case 0x42:
-        if (!high) {
-            divisor = value;
-        } else {
-            divisor |= value << 8;
-            if (terminal && (speaker & 3) == 3)
-                backend_tone(divisor);
-        }
-        high = !high;
-        return;
-    default: tpc_trap("unsupported output port", (sregs[CS] - TPC_LOAD) * 16u + ip);
-    }
 }

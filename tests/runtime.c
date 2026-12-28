@@ -388,6 +388,7 @@ static void clocks(void)
 
 static void video(void)
 {
+    sample.tv_nsec = 0;
     video_init();
     assert(video_service(0x0f) && wregs[AX] == 0x5003);
     wregs[DX] = 0x0301;
@@ -407,8 +408,45 @@ static void video(void)
     port_out(0x61, 3);
     assert(port_in(0x61) == 3);
     port_out(0x61, 0);
-    uint8_t phase = port_in(0x3da);
-    assert((phase ^ port_in(0x3da)) & 1);
+    /* Both retrace edges arrive as the clock advances through a frame. */
+    unsigned seen = 0, last = port_in(0x3da), edges = 0;
+    for (unsigned i = 0; i < 4000; ++i) {
+        sample.tv_nsec = (sample.tv_nsec + 10000) % 1000000000;
+        uint8_t now = port_in(0x3da);
+        edges += (now & ~last & 8) != 0;
+        seen |= 1 << (now & 9);
+        last = now;
+    }
+    assert(seen == (1 | 2 | 1 << 9));
+    assert(edges == 2 || edges == 3); /* 40 ms at 70 Hz */
+}
+
+/* The default INT 8 service calls a hooked INT 1Ch on return. */
+static void ticks_chain(void)
+{
+    SetMemAbsW(4 * 8, 8);
+    SetMemAbsW(4 * 0x1c, 0x123);
+    SetMemAbsW(4 * 0x1c + 2, 0x4000);
+    sregs[CS] = 0x3000;
+    ip = 5;
+    sample.tv_sec += 10;
+    unsigned before = ticks();
+    dos_interrupt(8);
+    assert(sregs[CS] == 0x4000 && ip == 0x123 && ticks() > before);
+    ip = PopWord();
+    sregs[CS] = PopWord();
+    do_popf();
+    assert(sregs[CS] == 0x3000 && ip == 5);
+    sample.tv_sec += 10;
+    before = ticks();
+    assert(service_irq() && ip == 0x123 && ticks() > before);
+    ip = PopWord();
+    sregs[CS] = PopWord();
+    do_popf();
+    assert(!service_irq());
+    SetMemAbsW(4 * 0x1c + 2, 0);
+    sample.tv_sec += 10;
+    assert(!service_irq());
 }
 
 int main(void)
@@ -419,5 +457,6 @@ int main(void)
     strings();
     clocks();
     video();
+    ticks_chain();
     puts("Native CPU, arithmetic, string, clock and video tests passed.");
 }

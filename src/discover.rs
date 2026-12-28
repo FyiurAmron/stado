@@ -474,7 +474,7 @@ fn walk_from(
                 if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, vector, 0x25]
                 | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, vector, 0x25] = &image.code[..at]
                 {
-                    plan.irq |= matches!(vector, 8 | 9 | 15);
+                    plan.irq |= matches!(vector, 8 | 9 | 15 | 0x1c);
                     let handler = (seg, u16::from_le_bytes([*a, *b]));
                     plan.roots.insert(linear(handler));
                     pending.push(handler);
@@ -543,6 +543,8 @@ fn walk_from(
                 plan.indirect.entry(site).or_default().extend(targets);
             }
             plan.x87 = plan.code.values().any(crate::fpu::required);
+            // Polling also paces and presents frames.
+            plan.irq |= crate::vga::hooks_memory(&plan.code);
             return Ok((plan, error));
         }
     }

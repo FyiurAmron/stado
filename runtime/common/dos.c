@@ -3,6 +3,7 @@
 #include <errno.h>
 #include "host.h"
 #include "backend.h"
+#include "vga.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -59,6 +60,8 @@ static int bios_key(int peek)
     static int after_cr;
     if (pending != EOF)
         return peek ? pending : read_key();
+    if (!peek)
+        video_present(); /* the read may block */
     int key = backend_key(peek);
     if (key == EOF)
         return EOF;
@@ -125,7 +128,7 @@ static void dos_service(void)
         }
         interrupt_error(0x21, "unterminated DOS string");
     case 0x0b:
-        SetModRMRegB(0, (mem[0x449] == 0x13 ? bios_key(1) != EOF : key_ready()) ? 0xff : 0);
+        SetModRMRegB(0, (video_graphics() ? bios_key(1) != EOF : key_ready()) ? 0xff : 0);
         return;
     default:
         if (!dos_files(ah) && !dos_paths(ah) && !dos_system(ah))
@@ -176,6 +179,11 @@ static void native_service(uint8_t n)
 {
     uint8_t ah = wregs[AX] >> 8;
     switch (n) {
+    case 8:
+        bios_refresh_ticks();
+        return;
+    case 0x1c:
+        return;
     case 0x10:
         if (ah == 0x0e) {
             put_byte(n, wregs[AX]);
@@ -271,4 +279,7 @@ void dos_interrupt(uint8_t n)
     ip = PopWord();
     sregs[CS] = PopWord();
     do_popf();
+    /* The timer service ends by calling the user tick handler. */
+    if (offset == 8 && GetMemAbsW(4 * 0x1c + 2))
+        dos_interrupt(0x1c);
 }
