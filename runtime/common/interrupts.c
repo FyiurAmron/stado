@@ -43,6 +43,7 @@ int service_irq(void)
         }
     }
     video_refresh();
+    voice_poll();
     /* Keep 0040:006C current for programs that poll it between ticks. */
     if (ns >= clock) {
         clock = ns + 5000000;

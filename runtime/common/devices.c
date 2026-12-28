@@ -186,6 +186,7 @@ static void strobe(void)
 void devices_reset(void)
 {
     midi_reset();
+    voice_reset();
     if (dsp.playing)
         backend_pcm(NULL, 0, 0);
     memset(&dsp, 0, sizeof dsp);

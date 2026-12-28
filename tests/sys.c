@@ -17,6 +17,91 @@ const uint8_t tpc_image[] = {0};
 const size_t tpc_image_size = sizeof tpc_image;
 const uint16_t tpc_cs = TPC_LOAD, tpc_ss = TPC_LOAD, tpc_ip = 0, tpc_sp = 1024;
 
+static uint8_t record[64];
+static unsigned played;
+void __real_backend_pcm(const uint8_t *, unsigned, unsigned);
+void __wrap_backend_pcm(const uint8_t *data, unsigned length, unsigned rate)
+{
+    if (length && played + length <= sizeof record) {
+        memcpy(record + played, data, length);
+        played += length;
+        assert(rate == 10000);
+    }
+    __real_backend_pcm(data, length, rate);
+}
+
+static unsigned dos(unsigned ax, unsigned bx, unsigned cx, unsigned dx)
+{
+    wregs[AX] = ax;
+    wregs[BX] = bx;
+    wregs[CX] = cx;
+    wregs[DX] = dx;
+    dos_interrupt(0x21);
+    assert(!CF);
+    return wregs[AX];
+}
+
+static unsigned driver(unsigned function, unsigned ax, unsigned di)
+{
+    wregs[BX] = function;
+    wregs[AX] = ax;
+    wregs[DI] = di;
+    PushWord(sregs[CS]);
+    PushWord(ip);
+    uint16_t cs = sregs[CS], at = ip;
+    sregs[CS] = 0x5000;
+    ip = 0;
+    assert(dos_vector() && sregs[CS] == cs && ip == at);
+    return wregs[AX];
+}
+
+/* Load the driver as programs do, then play a sound with every codec. */
+static void voice(void)
+{
+    static const uint8_t sound[] = {
+        1, 4, 0, 0, 156, 0, 10, 20,       /* 8-bit samples */
+        2, 1, 0, 0, 30,                   /* continued */
+        4, 2, 0, 0, 0x34, 0x12,           /* marker */
+        1, 4, 0, 0, 156, 1, 100, 0x7f,    /* 4-bit: reference, +7, -15 */
+        1, 4, 0, 0, 156, 2, 100, 0x76,    /* 2.6-bit */
+        1, 4, 0, 0, 156, 3, 100, 0x5b,    /* 2-bit */
+        3, 3, 0, 0, 1, 0, 156,            /* silence */
+        0,
+    };
+    static const uint8_t expected[] = {
+        10, 20, 30, 107, 92, 103, 100, 99, 101, 104, 102, 99, 128, 128,
+    };
+    sregs[DS] = sregs[ES] = sregs[SS] = 0x5000;
+    wregs[SP] = 0xf000;
+    strcpy((char *)mem + 0x50100, "C:\\SB\\DRV\\ct-voice.drv");
+    unsigned handle = dos(0x3d00, 0, 0, 0x100);
+    assert(dos(0x4202, handle, 0, 0) == 64 && !dos(0x4200, handle, 0, 0));
+    assert(dos(0x3f00, handle, 0x1000, 0) == 64 && !dos(0x3f00, handle, 16, 0x200));
+    dos(0x3e00, handle, 0, 0);
+    assert(mem[0x50003] == 'C' && mem[0x50004] == 'T' && mem[0x50032] == 7);
+    memcpy(mem + 0x50200, sound, sizeof sound);
+    driver(1, 0x220, 0);
+    driver(2, 7, 0);
+    assert(!driver(3, 0, 0));
+    driver(5, 0, 0x80);
+    driver(4, 1, 0);
+    played = 0;
+    driver(6, 0, 0x200);
+    assert(GetMemW(ES, 0x80) == 0xffff && played == 3);
+    int marker = 0;
+    time_t deadline = time(NULL) + 5;
+    while (GetMemW(ES, 0x80) && time(NULL) < deadline) {
+        voice_poll();
+        marker |= GetMemW(ES, 0x80) == 0x1234;
+    }
+    assert(marker && !GetMemW(ES, 0x80));
+    assert(played == sizeof expected && !memcmp(record, expected, played));
+    /* Stop reports the end at once. */
+    driver(6, 0, 0x200);
+    driver(8, 0, 0);
+    assert(!GetMemW(ES, 0x80) && backend_pcm_done());
+}
+
 void tpc_run(void)
 {
     assert(port_in(0x388) == 0xff && port_in(0x228) == 0xff);
@@ -59,6 +144,7 @@ void tpc_run(void)
     assert(!backend_pcm_done());
     backend_pcm(NULL, 0, 0);
     assert(backend_pcm_done());
-    puts("Native PCM and IRQ7 passed");
+    voice();
+    puts("Native PCM, IRQ7 and voice driver passed");
     exit(0);
 }

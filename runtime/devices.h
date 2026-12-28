@@ -14,6 +14,13 @@ enum { EMS_SEG = 0xd000, EMS_OFF = 0x20 };
 #define EMS_DEVICE "EMMXXXX0"
 void ems_init(void);
 void ems_service(void);
+/* Built-in Sound Blaster voice driver. */
+#define VOICE_DRIVER "CT-VOICE.DRV"
+enum { VOICE_SIZE = 64 };
+extern const uint8_t voice_file[VOICE_SIZE];
+int voice_call(void); /* far call to a loaded copy, for tpc_dispatch */
+void voice_poll(void);
+void voice_reset(void);
 void mouse_init(void);
 int mouse_service(void);
 int mouse_overlay(uint16_t *value); /* text cell under the cursor, or -1 */

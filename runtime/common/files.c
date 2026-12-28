@@ -1,6 +1,7 @@
 /* INT 21h file services for one compiler process. */
 #define _POSIX_C_SOURCE 200809L
 #include "cpu.h"
+#include "backend.h"
 #include "devices.h"
 #include "vga.h"
 
@@ -11,6 +12,7 @@
 #include <sys/stat.h>
 #include "host.h"
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,15 +23,17 @@ enum { HANDLE_COUNT = 256 };
 struct handle {
     int fd;
     uint16_t info;
-    bool owned;
+    bool owned, voice; /* contents are voice_file */
 };
 
+static unsigned voice_position;
+
 static struct handle handles[HANDLE_COUNT] = {
-    {STDIN_FILENO,  0x80c0, false},
-    {STDOUT_FILENO, 0x80c0, false},
-    {STDERR_FILENO, 0x80c0, false},
-    {STDERR_FILENO, 0, false}, /* AUX */
-    {STDERR_FILENO, 0, false}, /* PRN */
+    {STDIN_FILENO,  0x80c0, false, false},
+    {STDOUT_FILENO, 0x80c0, false, false},
+    {STDERR_FILENO, 0x80c0, false, false},
+    {STDERR_FILENO, 0, false, false}, /* AUX */
+    {STDERR_FILENO, 0, false, false}, /* PRN */
     [5 ... HANDLE_COUNT - 1] = {.fd = -1},
 };
 
@@ -83,7 +87,20 @@ static int open_file(uint8_t ah)
         int fd = open(HOST_NULL_DEVICE, O_RDWR);
         if (fd < 0)
             return host_error();
-        handles[slot] = (struct handle){fd, 0x80c0, true};
+        handles[slot] = (struct handle){fd, 0x80c0, true, false};
+        wregs[AX] = slot;
+        return 0;
+    }
+    const char *base = name + strlen(name);
+    while (base > name && !strchr("\\/:", base[-1]))
+        --base;
+    /* The guest cannot run the code of a real driver. */
+    if (!mode && !strcasecmp(base, VOICE_DRIVER)) {
+        int fd = backend_audio() & AUDIO_PCM ? open(HOST_NULL_DEVICE, O_RDONLY) : -1;
+        if (fd < 0)
+            return 2;
+        handles[slot] = (struct handle){fd, 2, true, true};
+        voice_position = 0;
         wregs[AX] = slot;
         return 0;
     }
@@ -106,7 +123,7 @@ static int open_file(uint8_t ah)
     }
     /* dos_path resolves C: relative to cwd and D: under absolute TPC_DIR. */
     unsigned drive = path[0] == '.' ? 2 : 3;
-    handles[slot] = (struct handle){fd, drive, true};
+    handles[slot] = (struct handle){fd, drive, true, false};
     wregs[AX] = slot;
     return 0;
 }
@@ -132,7 +149,7 @@ static int duplicate(struct handle *source, bool force)
             return host_error();
         if (dest->fd >= 0)
             close_file(dest);
-        *dest = (struct handle){fd, source->info, true};
+        *dest = (struct handle){fd, source->info, true, source->voice};
     }
     if (!force)
         wregs[AX] = target;
@@ -150,6 +167,18 @@ static int transfer(struct handle *h, bool writing)
                 return host_error();
         }
         wregs[AX] = 0;
+        return 0;
+    }
+
+    if (h->voice) {
+        if (writing)
+            return 5;
+        size_t left = VOICE_SIZE - voice_position;
+        if (count > left)
+            count = left;
+        for (size_t i = 0; i < count; ++i)
+            SetMemB(DS, wregs[DX] + i, voice_file[voice_position++]);
+        wregs[AX] = count;
         return 0;
     }
 
@@ -172,13 +201,21 @@ static int transfer(struct handle *h, bool writing)
     return 0;
 }
 
-static int seek_file(int fd, uint8_t origin)
+static int seek_file(struct handle *h, uint8_t origin)
 {
     static const int whence[] = {SEEK_SET, SEEK_CUR, SEEK_END};
     if (origin > 2)
         return 1;
     int32_t offset = ((uint32_t)wregs[CX] << 16) | wregs[DX];
-    off_t pos = lseek(fd, offset, whence[origin]);
+    off_t pos;
+    if (h->voice) {
+        pos = offset + (int[]){0, voice_position, VOICE_SIZE}[origin];
+        if (pos < 0)
+            return 25;
+        voice_position = pos > VOICE_SIZE ? VOICE_SIZE : pos;
+    } else {
+        pos = lseek(h->fd, offset, whence[origin]);
+    }
     if (pos < 0)
         return errno == EINVAL ? 25 : host_error();
     wregs[AX] = pos;
@@ -288,7 +325,7 @@ static int file_service(uint8_t ah)
     switch (ah) {
     case 0x3e: return close_file(h);
     case 0x3f: case 0x40: return transfer(h, ah == 0x40);
-    case 0x42: return seek_file(h->fd, wregs[AX]);
+    case 0x42: return seek_file(h, wregs[AX]);
     case 0x44: return ioctl_service(h, al);
     case 0x45: case 0x46: return duplicate(h, ah == 0x46);
     case 0x57:

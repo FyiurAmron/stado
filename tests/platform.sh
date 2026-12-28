@@ -90,6 +90,8 @@ for fixture in "${fixtures[@]}"; do
         wrap=(-Wl,--wrap=OPL3_GenerateResampled)
     elif [[ $fixture == midi ]]; then
         wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
+    elif [[ $fixture == sys ]]; then
+        wrap=(-Wl,--wrap=backend_pcm)
     elif [[ $fixture == vga ]]; then
         wrap=(-Wl,--wrap=backend_frame,--wrap=backend_mouse)
     elif [[ $fixture == mouse ]]; then
@@ -123,7 +125,7 @@ for fixture in "${fixtures[@]}"; do
         STADO_PCM=off "${launcher[@]}" "./$runner"
     fi
     if [[ $fixture == sys && $target == linux ]]; then
-        python3 -B -c 'assert open("pcm.bin", "rb").read() == bytes(range(256)) * 64'
+        python3 -B -c 'assert open("pcm.bin", "rb").read(16384) == bytes(range(256)) * 64'
     fi
     [[ $(<ORIGINAL) == original ]]
 done

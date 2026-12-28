@@ -581,6 +581,8 @@ fn walk_from(
             plan.x87 = plan.code.values().any(crate::fpu::required);
             // Polling also paces and presents frames.
             plan.irq |= crate::vga::hooks_memory(&plan.code);
+            // It also continues sounds started through the built-in driver.
+            plan.irq |= image.code.windows(12).any(|s| s == b"CT-VOICE.DRV");
             return Ok((plan, error));
         }
     }

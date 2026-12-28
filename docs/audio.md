@@ -16,7 +16,11 @@ The SDL mixer combines PCM, FM and the PC speaker at 48 kHz. Sound Blaster
 support covers DSP reset, time constant, sample rate, single-cycle and
 auto-init DMA playback, pause/resume and speaker control. The runtime
 copies each block from DOS memory, then delivers IRQ 7 when the mixer has
-consumed it. There is no recording, Creative ADPCM or SB16 support.
+consumed it. The DSP has no recording, Creative ADPCM or SB16 support.
+
+Programs that load `CT-VOICE.DRV` get a built-in one if PCM is available,
+and "file not found" if not. A real driver on disk is ignored. It plays VOC
+blocks 1-8 with 8-bit samples or Creative ADPCM; stereo plays as mono.
 
 AdLib uses [Nuked OPL3 1.8](https://github.com/nukeykt/Nuked-OPL3/tree/267ec689abd2792469698a85bec1ebb4d57254ce)
 in OPL2 compatibility mode. The runtime handles timer status and waveform
