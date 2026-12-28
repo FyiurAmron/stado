@@ -137,6 +137,43 @@ static void joystick(void)
     assert(port_in(0x201) == 0xff);
 }
 
+static SDL_Joystick *virtual_pad(SDL_JoystickID *id)
+{
+    assert(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;
+    *id = SDL_AttachVirtualJoystick(&desc);
+    assert(*id && SDL_IsGamepad(*id));
+    SDL_Joystick *js = SDL_OpenJoystick(*id);
+    assert(js);
+    /* Triggers rest at the low end. */
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, INT16_MIN);
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, INT16_MIN);
+    return js;
+}
+
+/* An unmapped gamepad is the DOS joystick. */
+static void gamepad(void)
+{
+    SDL_JoystickID id;
+    SDL_Joystick *js = virtual_pad(&id);
+    int16_t axes[2];
+    uint8_t buttons;
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTX, 20000);
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_DPAD_UP, true);
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_EAST, true);
+    assert(backend_joystick(axes, &buttons)); /* opens it */
+    assert(backend_joystick(axes, &buttons));
+    assert(abs(axes[0] - 20000) < 300 && axes[1] == INT16_MIN && buttons == 2);
+    assert(!backend_scan());
+    SDL_CloseJoystick(js);
+    assert(SDL_DetachVirtualJoystick(id));
+    assert(!backend_joystick(axes, &buttons));
+}
+
 /* Read a presented frame back. X and Y are eighths of the 4:3 picture. */
 static Uint32 shown(int x, int y)
 {
@@ -336,6 +373,58 @@ static int key(int peek)
     return peek && ZF ? -1 : wregs[AX];
 }
 
+/* South and L1 are Space, L2 is Left Alt, the directions are arrows. */
+static void pad_keys(void)
+{
+    SDL_JoystickID id;
+    SDL_Joystick *js = virtual_pad(&id);
+    int16_t axes[2];
+    uint8_t buttons;
+    for (int i = 0; i < 4; ++i)
+        assert(!backend_scan()); /* opens the pad */
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    assert(backend_scan() == 0x39 && !backend_scan());
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
+    assert(!backend_scan());
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    assert(!backend_scan());
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false);
+    assert(backend_scan() == 0xb9 && !backend_scan());
+
+    /* One axis event can release a key and press another. */
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTX, INT16_MIN);
+    assert(backend_scan() == 0x4b && !backend_scan());
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTX, INT16_MAX);
+    assert(backend_scan() == 0xcb && backend_scan() == 0x4d && !backend_scan());
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTX, 14000); /* still held */
+    assert(!backend_scan());
+
+    /* Mapped controls leave the port, the others stay. */
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_EAST, true);
+    assert(backend_joystick(axes, &buttons));
+    assert(!axes[0] && !axes[1] && buttons == 2);
+
+    /* BIOS reads: a held key repeats, also while blocking. */
+    for (int i = 0; i < 3; ++i)
+        assert(key(0) == 0x4d00);
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTX, 0);
+    SDL_Delay(300);
+    assert(key(1) == -1);
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, INT16_MAX);
+    assert(key(1) == -1 && (backend_shift() & BIOS_ALT));
+    SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, INT16_MIN);
+    assert(key(1) == -1 && !(backend_shift() & BIOS_ALT));
+    SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    assert(key(0) == 0x3920);
+
+    /* Unplugging releases what was held. */
+    SDL_CloseJoystick(js);
+    assert(SDL_DetachVirtualJoystick(id));
+    assert(backend_scan() == 0xb9 && !backend_scan());
+    puts("Gamepad keys passed");
+    exit(0);
+}
+
 void tpc_run(void)
 {
     /* A console-only compiler must not create an SDL window at startup. */
@@ -349,6 +438,8 @@ void tpc_run(void)
     assert(key(1) == -1);
     if (getenv("STADO_MOUSE_GRAB"))
         grabbed();
+    if (getenv("STADO_PAD_SOUTH"))
+        pad_keys();
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};
     text.text.text = "X\xc5\x81";
     assert(SDL_PushEvent(&text));
@@ -449,6 +540,7 @@ void tpc_run(void)
     adlib();
     sound_blaster();
     joystick();
-    puts("SDL3 display, keyboard, speaker, AdLib, Sound Blaster, joystick and mouse passed");
+    gamepad();
+    puts("SDL3 display, keyboard, speaker, AdLib, Sound Blaster, joystick, gamepad and mouse passed");
     exit(0);
 }

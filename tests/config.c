@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "backend/sdl3/config.h"
 #include "cpu.h"
+#include "backend/sdl3/sdl3.c"
 
 const char tpc_dir[] = ".";
 const uint8_t tpc_image[] = {0};
@@ -19,7 +19,7 @@ static void load(const char *text)
     config_load();
 }
 
-int main(void)
+void tpc_run(void)
 {
     const typeof(config) defaults = config;
     /* Uncomment every setting of the template: nothing may change. */
@@ -42,10 +42,13 @@ int main(void)
     assert(!memcmp(&config, &defaults, sizeof config) && !getenv("STADO_MIDI"));
 
     load("\xef\xbb\xbf" "Fullscreen = ON  # comment\r\n\r\nscale=3\r\naspect = Square\nconsole = keep\n"
-         "fullscreen.key = alt+enter F11\nvolume.fm = 0\nmouse.grab = 1\nmidi = 128:0");
+         "fullscreen.key = alt+enter F11\nvolume.fm = 0\nmouse.grab = 1\nmidi = 128:0\n"
+         "pad.south = Space\npad.l2 = left ctrl\npad.start = ESC\npad.up = Keypad 5");
     assert(config.fullscreen == 1 && config.scale == 3 && config.square == 1 && config.console);
     assert(config.keys == (KEY_ALT_ENTER | KEY_F11) && !config.fm && config.grab == 1);
     assert(!strcmp(getenv("STADO_MIDI"), "128:0"));
+    assert(config.pad[PAD_SOUTH] == SDL_SCANCODE_SPACE && config.pad[PAD_L2] == SDL_SCANCODE_LCTRL);
+    assert(config.pad[PAD_START] == SDL_SCANCODE_ESCAPE && config.pad[PAD_UP] == SDL_SCANCODE_KP_5);
     config_env("STADO_MIDI", NULL);
     assert(!getenv("STADO_MIDI"));
 
@@ -54,7 +57,7 @@ int main(void)
     memset(line, 'x', sizeof line - 1);
     line[sizeof line - 1] = 0;
     snprintf(text, sizeof text, "scale = 17\nscale = 2x\nvolume.fm = 101\nvolume.fm =\n"
-             "fullscreen.key = f12\nfullscreen.key =\nmidi =\nnonsense\nnope = 1\n%s%s = 1\n",
+             "pad.south = f11\npad.south = jump\npad.south =\nfullscreen.key = f12\nfullscreen.key =\nmidi =\nnonsense\nnope = 1\n%s%s = 1\n",
              line, line);
     fputs("Expected warnings:\n", stderr);
     load(text);
@@ -65,7 +68,5 @@ int main(void)
     assert(config.scale == 5 && !config.keys);
     remove(".stado-config");
     puts("Settings file, environment precedence and template passed");
-    return 0;
+    exit(0);
 }
-
-void tpc_run(void) {}

@@ -18,7 +18,6 @@ static SDL_Renderer *renderer;
 static SDL_Texture *screen;
 static SDL_AudioStream *audio;
 static SDL_AtomicInt frequency;
-static SDL_Joystick *stick;
 static opl3_chip fm;
 static bool fm_active;
 static struct {
@@ -32,6 +31,8 @@ static unsigned cursor;
 static bool interactive, dirty, graphics, toggle;
 static Uint64 last_frame;
 
+static void open_window(void);
+#include "pad.h"
 #include "terminal.h"
 
 static _Noreturn void fail(const char *what)
@@ -48,6 +49,8 @@ static void shutdown_sdl(void)
         SDL_DestroyAudioStream(audio);
     if (stick)
         SDL_CloseJoystick(stick);
+    if (pad)
+        SDL_CloseGamepad(pad);
     if (renderer)
         SDL_DestroyRenderer(renderer);
     if (window)
@@ -80,7 +83,7 @@ static bool SDLCALL filter_event(void *data, SDL_Event *event)
     (void)data;
     static SDL_Scancode held;
     if (event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP)
-        return true;
+        return pad_filter(event);
     SDL_Scancode s = event->key.scancode;
     if (held && s == held) {
         if (event->type == SDL_EVENT_KEY_UP)
@@ -119,6 +122,7 @@ static void open_window(void)
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX) ||
         !SDL_StartTextInput(window))
         fail("text window");
+    pad_changed = true; /* open the pad if it drives keys */
 }
 
 static void present_graphics(void)
@@ -303,8 +307,12 @@ void backend_cell(unsigned cell, uint16_t value)
     present(false);
 }
 
-static void apply_toggle(void)
+/* Do what the event filter could not. */
+static void apply_events(void)
 {
+    SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_JOYSTICK_UPDATE_COMPLETE);
+    if (pad_changed && pad_mapped())
+        pad_open();
     if (!toggle)
         return;
     toggle = false;
@@ -353,6 +361,12 @@ static int command_key(const SDL_KeyboardEvent *key)
 {
     SDL_Scancode s = key->scancode;
     unsigned flags = 0;
+    if (key->raw == PAD_RAW) {
+        flags = (key->mod & SDL_KMOD_CTRL ? BIOS_CTRL : 0) |
+                (key->mod & SDL_KMOD_ALT ? BIOS_ALT : 0) |
+                (key->mod & SDL_KMOD_SHIFT ? BIOS_SHIFT : 0);
+        return bios_translate(scan_code(s), flags);
+    }
     if (key->mod & SDL_KMOD_RALT) /* AltGr selects text */
         return 0;
     if (key->mod & SDL_KMOD_CTRL)
@@ -377,7 +391,7 @@ int backend_scan(void)
     close_console(false);
     SDL_Event event;
     SDL_PumpEvents();
-    apply_toggle();
+    apply_events();
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             exit(0);
@@ -413,7 +427,7 @@ int backend_shift(void)
     };
     if (!interactive)
         return -1;
-    SDL_Keymod mod = SDL_GetModState();
+    SDL_Keymod mod = SDL_GetModState() | pad_mod();
     int flags = 0;
     for (unsigned i = 0; i < SDL_arraysize(bits); ++i)
         if (mod & bits[i].mod)
@@ -440,12 +454,16 @@ int backend_key(int peek)
             return key;
         }
         SDL_Event event;
-        if (peek ? !SDL_PollEvent(&event) : !SDL_WaitEvent(&event)) {
+        /* Real events first: one can end the repeat. */
+        if (!(peek ? SDL_PollEvent(&event) : SDL_WaitEventTimeout(&event, pad_wait())) &&
+            !pad_repeat(&event)) {
             if (peek)
                 return EOF;
-            fail("keyboard");
+            if (pad_wait() < 0)
+                fail("keyboard");
+            continue;
         }
-        apply_toggle();
+        apply_events();
         pointer_event(&event);
         switch (event.type) {
         case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -479,49 +497,6 @@ int backend_key(int peek)
                 return key;
         }
     }
-}
-
-int backend_joystick(int16_t axes[2], uint8_t *buttons)
-{
-    if (!interactive)
-        return 0;
-    open_window();
-    if (!SDL_WasInit(SDL_INIT_JOYSTICK) && !SDL_InitSubSystem(SDL_INIT_JOYSTICK))
-        return 0;
-    SDL_UpdateJoysticks();
-    if (stick && !SDL_JoystickConnected(stick)) {
-        SDL_CloseJoystick(stick);
-        stick = NULL;
-    }
-    if (!stick) {
-        int count = 0;
-        SDL_JoystickID *ids = SDL_GetJoysticks(&count);
-        for (int i = 0; i < count && !stick; ++i) {
-            stick = SDL_OpenJoystick(ids[i]);
-            if (stick && SDL_GetNumJoystickAxes(stick) < 2) {
-                SDL_CloseJoystick(stick);
-                stick = NULL;
-            }
-        }
-        SDL_free(ids);
-        if (!stick)
-            return 0;
-    }
-    axes[0] = SDL_GetJoystickAxis(stick, 0);
-    axes[1] = SDL_GetJoystickAxis(stick, 1);
-    if (SDL_GetNumJoystickHats(stick)) {
-        Uint8 hat = SDL_GetJoystickHat(stick, 0);
-        if (hat & SDL_HAT_LEFT) axes[0] = INT16_MIN;
-        if (hat & SDL_HAT_RIGHT) axes[0] = INT16_MAX;
-        if (hat & SDL_HAT_UP) axes[1] = INT16_MIN;
-        if (hat & SDL_HAT_DOWN) axes[1] = INT16_MAX;
-    }
-    *buttons = 0;
-    int count = SDL_GetNumJoystickButtons(stick);
-    for (int i = 0; i < 4 && i < count; ++i)
-        if (SDL_GetJoystickButton(stick, i))
-            *buttons |= 1 << i;
-    return 1;
 }
 
 static void SDLCALL mix_audio(void *data, SDL_AudioStream *stream, int bytes, int total)

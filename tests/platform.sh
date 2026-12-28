@@ -108,6 +108,9 @@ for fixture in "${fixtures[@]}"; do
     fi
     if [[ $fixture == sdl3 ]]; then
         STADO_MOUSE_GRAB=1 "${launcher[@]}" "./$runner"
+        STADO_PAD_SOUTH=space STADO_PAD_L1=space STADO_PAD_L2=alt \
+            STADO_PAD_LEFT=left STADO_PAD_RIGHT=right STADO_PAD_UP=up STADO_PAD_DOWN=down \
+            "${launcher[@]}" "./$runner"
     fi
     if [[ $fixture == sys ]]; then
         STADO_PCM=off "${launcher[@]}" "./$runner"

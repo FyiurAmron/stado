@@ -22,6 +22,7 @@ the corpus item's directory takes the place of the template.
 | `mouse.grab` | `STADO_MOUSE_GRAB` | `off`, `on` | `off` |
 | `console` | `STADO_CONSOLE` | `auto`, `keep` (Windows only) | `auto` |
 | `midi` | `STADO_MIDI` | see [audio](audio.md) | `off` |
+| `pad.CONTROL` | `STADO_PAD_CONTROL` | key name, `none` | `none` |
 
 A set environment variable wins over the file. Names and keywords ignore
 case; `#` starts a comment. Unknown settings and invalid values print a
@@ -31,3 +32,16 @@ warning and are ignored.
   reserve Windows-key combinations, in which case only F11 works.
 - `aspect = square` affects modes with 200 or 400 lines, shown at 8:5. The
   other modes stay at 4:3.
+
+## Gamepad keys
+
+Controls: `south`, `east`, `west`, `north`, `up`, `down`, `left`, `right`,
+`l1`, `r1`, `l2`, `r2`, `select`, `start`, `l3`, `r3`. The directions are the
+D-pad and the left stick. For example, `pad.south = Space`.
+
+Keys use SDL names, such as `Left Ctrl` or `Keypad 5`; `enter`, `esc`, `ctrl`,
+`alt` and `shift` also work. F11, F12 and other keys without a scan code in the
+runtime are rejected.
+
+A mapped control acts only as its key. The others drive the
+[joystick port](audio.md). Mapping needs a device that SDL knows as a gamepad.

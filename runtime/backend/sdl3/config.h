@@ -4,9 +4,15 @@
 #include <errno.h>
 
 enum { KEY_F11 = 1, KEY_ALT_ENTER = 2, KEY_WIN_ENTER = 4 };
+/* The first eight are in SDL button and D-pad order. */
+enum { PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH, PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT,
+       PAD_L1, PAD_R1, PAD_L2, PAD_R2, PAD_SELECT, PAD_START, PAD_L3, PAD_R3, PAD_CONTROLS };
+
+static int scan_code(unsigned s);
 
 static struct {
     int fullscreen, keys, scale, square, fm, digital, speaker, grab, console;
+    int pad[PAD_CONTROLS]; /* SDL scancodes, or zero */
 } config = {.keys = KEY_F11 | KEY_WIN_ENTER, .fm = 100, .digital = 100, .speaker = 100};
 
 static const struct {
@@ -25,6 +31,22 @@ static const struct {
     {"mouse.grab", "STADO_MOUSE_GRAB", &config.grab, {"off", "on"}, 0, 1},
     {"console", "STADO_CONSOLE", &config.console, {"auto", "keep"}, 0, -1},
     {"midi", "STADO_MIDI", NULL, {0}, 0, -1},
+    {"pad.south", "STADO_PAD_SOUTH", &config.pad[PAD_SOUTH], {"none"}, 0, -1},
+    {"pad.east", "STADO_PAD_EAST", &config.pad[PAD_EAST], {"none"}, 0, -1},
+    {"pad.west", "STADO_PAD_WEST", &config.pad[PAD_WEST], {"none"}, 0, -1},
+    {"pad.north", "STADO_PAD_NORTH", &config.pad[PAD_NORTH], {"none"}, 0, -1},
+    {"pad.up", "STADO_PAD_UP", &config.pad[PAD_UP], {"none"}, 0, -1},
+    {"pad.down", "STADO_PAD_DOWN", &config.pad[PAD_DOWN], {"none"}, 0, -1},
+    {"pad.left", "STADO_PAD_LEFT", &config.pad[PAD_LEFT], {"none"}, 0, -1},
+    {"pad.right", "STADO_PAD_RIGHT", &config.pad[PAD_RIGHT], {"none"}, 0, -1},
+    {"pad.l1", "STADO_PAD_L1", &config.pad[PAD_L1], {"none"}, 0, -1},
+    {"pad.r1", "STADO_PAD_R1", &config.pad[PAD_R1], {"none"}, 0, -1},
+    {"pad.l2", "STADO_PAD_L2", &config.pad[PAD_L2], {"none"}, 0, -1},
+    {"pad.r2", "STADO_PAD_R2", &config.pad[PAD_R2], {"none"}, 0, -1},
+    {"pad.select", "STADO_PAD_SELECT", &config.pad[PAD_SELECT], {"none"}, 0, -1},
+    {"pad.start", "STADO_PAD_START", &config.pad[PAD_START], {"none"}, 0, -1},
+    {"pad.l3", "STADO_PAD_L3", &config.pad[PAD_L3], {"none"}, 0, -1},
+    {"pad.r3", "STADO_PAD_R3", &config.pad[PAD_R3], {"none"}, 0, -1},
 };
 
 static bool config_keys(const char *value)
@@ -51,6 +73,26 @@ static bool config_keys(const char *value)
     return true;
 }
 
+/* SDL key names such as Space, Left Ctrl or Keypad 5, and short forms. */
+static bool config_pad(int *field, const char *value)
+{
+    static const struct { const char *name; SDL_Scancode scan; } brief[] = {
+        {"enter", SDL_SCANCODE_RETURN}, {"esc", SDL_SCANCODE_ESCAPE},
+        {"ctrl", SDL_SCANCODE_LCTRL}, {"alt", SDL_SCANCODE_LALT},
+        {"shift", SDL_SCANCODE_LSHIFT},
+    };
+    SDL_Scancode s = SDL_SCANCODE_UNKNOWN;
+    for (unsigned i = 0; i < SDL_arraysize(brief); ++i)
+        if (!SDL_strcasecmp(value, brief[i].name))
+            s = brief[i].scan;
+    if (!s)
+        s = SDL_GetScancodeFromName(value);
+    if (!s || !scan_code(s))
+        return false;
+    *field = s;
+    return true;
+}
+
 /* SDL can use another C library, whose environment getenv does not see. */
 static bool config_env(const char *name, const char *value)
 {
@@ -74,6 +116,8 @@ static bool config_set(unsigned n, const char *value)
             return true;
         }
     }
+    if (field >= config.pad && field < config.pad + PAD_CONTROLS)
+        return config_pad(field, value);
     char *end;
     long number = strtol(value, &end, 10);
     if (end == value || *end || number < settings[n].low || number > settings[n].high)

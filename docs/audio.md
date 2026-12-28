@@ -29,8 +29,10 @@ The SDL3 archive includes the unmodified Nuked sources as a separate
 statically linked runners, include the license, library source and materials
 needed to relink with a modified library (see LGPL §6). Both console backends omit Nuked.
 
-The first SDL joystick with two axes supplies X/Y. Its first hat overrides
-the corresponding axes, and buttons 0–3 map to DOS buttons 1–4. Port writes
+The first gamepad supplies X/Y from its left stick and D-pad, and DOS buttons
+1–4 from its south, east, west and north buttons. [Settings](config.md) can map
+controls to keys instead. Without a gamepad, the first joystick with two axes
+supplies X/Y. Its first hat overrides the axes; buttons 0–3 are DOS buttons 1–4. Port writes
 sample the joystick; axis discharge is measured in port reads. Calibrate
 inside the DOS program. Disconnecting the device leaves the port high.
 

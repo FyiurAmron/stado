@@ -29,3 +29,23 @@
 
 # Linux: ALSA sequencer client:port. Windows: output number or default.
 #midi = off
+
+# Gamepad controls as keys: Space, Left Ctrl, Up, Keypad 5, Y and so on, or
+# the short forms enter, esc, ctrl, alt and shift. up, down, left and right are
+# the D-pad and the left stick. A control set to none stays a joystick control.
+#pad.south = none
+#pad.east = none
+#pad.west = none
+#pad.north = none
+#pad.up = none
+#pad.down = none
+#pad.left = none
+#pad.right = none
+#pad.l1 = none
+#pad.r1 = none
+#pad.l2 = none
+#pad.r2 = none
+#pad.select = none
+#pad.start = none
+#pad.l3 = none
+#pad.r3 = none

@@ -76,7 +76,7 @@ int backend_mouse(struct backend_mouse *state)
         state->pointer ? SDL_ShowCursor() : SDL_HideCursor();
     present(false);
     SDL_PumpEvents();
-    apply_toggle();
+    apply_events();
     /* Leave keys queued, but let a guest that waits for a click quit. */
     if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
         exit(0);
