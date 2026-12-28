@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Link fixtures in place of generated code. No DOS images required.
 set -euo pipefail
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
 usage() { echo "usage: $0 [linux|windows] [mini|sys|sdl3]" >&2; exit 2; }
 [[ $# -le 2 ]] || usage
@@ -45,7 +45,7 @@ elif [[ $backend == sdl3 ]]; then
     fi
 fi
 cd "$work"
-cp "$here/config/default" template
+cp "$here/src/runtime/backend/sdl3/default.config" template
 # Each backend implements exactly the backend.h entry points.
 nm -A -g --defined-only "libstado-$backend.a" | awk '/:(backend|midi)\.o:/ && $2 == "T" {print $3}' | LC_ALL=C sort > exports
 nm -u "libstado-$backend.a" > imports
@@ -99,10 +99,10 @@ for fixture in "${fixtures[@]}"; do
     elif [[ $fixture == mouse ]]; then
         wrap=(-Wl,--wrap=backend_mouse,--wrap=backend_cell,--wrap=backend_cursor)
     fi
-    "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/$fixture.c" \
+    "$cc" "${flags[@]}" "${backend_flags[@]}" "$here/tests/runtime/$fixture.c" \
         "${wrap[@]}" libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
     if [[ $fixture == mouse_tty && $target == linux ]]; then
-        python3 -B "$here/tests/mouse_tty.py" "./$runner"
+        python3 -B "$here/tests/runtime/mouse_tty.py" "./$runner"
     elif [[ $fixture == mini ]]; then
         "${launcher[@]}" "./$runner" > transcript
         printf '\a' | cmp - transcript
@@ -137,7 +137,7 @@ done
 
 # Override only the archive members that use the experimental image registry.
 "$cc" "${flags[@]}" -DSTADO_JOIN \
-    "$here/tests/join.c" "$runtime/common/loader.c" "$runtime/common/paths.c" \
+    "$here/tests/runtime/join.c" "$runtime/common/loader.c" "$runtime/common/paths.c" \
     libstado-common.a "libstado-$backend.a" "${libs[@]}" -o "$runner"
 echo shadowed > J2.EXE
 "${launcher[@]}" "./$runner"

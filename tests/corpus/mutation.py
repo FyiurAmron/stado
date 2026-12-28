@@ -1,6 +1,6 @@
 """Static TPC code/data and dispatch audit (Capstone 5).
 
-python3 tests/mutation.py [TPC.EXE [OUTPUT OUTDIR]]
+python3 tests/corpus/mutation.py [TPC.EXE [OUTPUT OUTDIR]]
 
 With no arguments, use TP55_DIR, TP70_DIR and TP701_DIR or corpus/core/tp*/.
 OUTPUT is never run. With an
@@ -336,7 +336,7 @@ def audit(path, out=None):
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
-        corpus = Path(__file__).resolve().parents[1] / "corpus/core"
+        corpus = Path(__file__).resolve().parents[2] / "corpus/core"
         for name in VERSIONS.values():
             directory = os.getenv(f"TP{name}_DIR", corpus / f"tp{name}")
             audit(Path(directory) / "TPC.EXE")

@@ -73,7 +73,7 @@ for dir in "${items[@]}"; do
             -exec cp -r --update=none -t "$out" {} +
     fi
     if [[ ${backend:-$default} == sdl3 ]]; then
-        cp --update=none "$here/config/default" "$out/.stado-config"
+        cp --update=none "$here/src/runtime/backend/sdl3/default.config" "$out/.stado-config"
     fi
     for program in "${programs[@]}"; do
         base=$(basename "$program")

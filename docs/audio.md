@@ -33,7 +33,7 @@ Guest I/O timing is approximate.
 
 The SDL3 archive includes the unmodified Nuked sources as a separate
 `opl3.o` member. Nuked OPL3 is © 2013–2020 Nuke.YKT,
-[LGPL-2.1-or-later](../runtime/backend/sdl3/nuked/LICENSE). When distributing
+[LGPL-2.1-or-later](../src/runtime/backend/sdl3/nuked/LICENSE). When distributing
 statically linked runners, include the license, library source and materials
 needed to relink with a modified library (see LGPL §6). Both console backends omit Nuked.
 

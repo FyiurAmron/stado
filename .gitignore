@@ -1,5 +1,4 @@
 /build/
-/target/
 *.gen/
 __pycache__/
 .stado.*/

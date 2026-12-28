@@ -12,13 +12,13 @@ import re
 import shutil
 from statistics import median
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from runner import command
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, SCRATCH, command, find_dosbox, run_dosbox
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = ROOT / "build/tmp/static-check"
 STAMP = 946684800  # DOS date 2000-01-01 at midnight UTC
 
 
@@ -79,52 +79,6 @@ end.
             sources[source] = (fixtures / "units" / source).read_bytes()
             outputs.add(dep + ".TPU")
         yield name, ["/M", "/GD", main], sources, outputs
-
-
-def find_dosbox(path=None):
-    reference = path or os.getenv("DOSBOX_X") or shutil.which("dosbox-x")
-    if not reference:
-        raise ValueError("install dosbox-x on PATH, supply --dosbox-x PATH or set DOSBOX_X")
-    reference = Path(reference).resolve()
-    if not reference.is_file() or not os.access(reference, os.X_OK):
-        raise ValueError(f"expected a DOSBox-X executable at {reference}")
-    return reference
-
-
-def run_dosbox(runner, work, command):
-    # DOSBox-X reports its own status to the host. Capture the guest ERRORLEVEL
-    # before any other DOS command; only 0 and 1 are valid for these cases.
-    batch = f"""@echo off
-{command} >GUEST.LOG
-if errorlevel 2 goto failed
-if errorlevel 1 goto error
-echo 0>EXIT.TXT
-goto done
-:error
-echo 1>EXIT.TXT
-goto done
-:failed
-echo unexpected>EXIT.TXT
-:done
-exit
-"""
-    home = work.parent
-    script, log, status = (work / name for name in ("RUN.BAT", "GUEST.LOG", "EXIT.TXT"))
-    script.write_bytes(batch.replace("\n", "\r\n").encode("ascii"))
-    env = dict(TZ="UTC", LC_ALL="C", HOME=str(home), TMPDIR=str(home),
-               SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-    args = [runner, "-defaultconf", "-defaultmapper", "-fastlaunch", "-silent",
-            "-set", "cpu cycles=30000", "-c", f"mount c {work.name}", "-c", "c:", "-c", "RUN.BAT"]
-    start = perf_counter()
-    proc = subprocess.run(args, cwd=home, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=15)
-    ms = 1000 * (perf_counter() - start)
-    if proc.returncode or not log.is_file() or not status.is_file():
-        raise ValueError(f"DOSBox-X failed (host exit {proc.returncode}): {proc.stderr[-1500:]!r}")
-    level = status.read_bytes().strip()
-    if level not in (b"0", b"1"):
-        raise ValueError(f"unexpected DOS ERRORLEVEL: {level!r}, log={log.read_bytes()!r}")
-    return int(level), log.read_bytes(), ms, {script, log, status}
 
 
 def run(runner, compiler, case, stock, wine=False):

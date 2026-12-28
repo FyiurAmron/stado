@@ -8,9 +8,11 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
-from check import ROOT, SCRATCH, find_dosbox, run_dosbox
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, SCRATCH, find_dosbox, run_dosbox
 
 LIBRARY, ENTRY, DATA, RESULT = 0x1f0, 0x500, 0xc000, 0xd000
 # Offset in the Borland segment of each function's entry, from its dispatch table.

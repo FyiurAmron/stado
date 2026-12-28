@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
-from check import ROOT, SCRATCH, find_dosbox, run_dosbox
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, SCRATCH, find_dosbox, run_dosbox
 
 STORE, HANDLER, COUNT, NEXT, KEYS, OLD, RESULT = 0x100, 0x120, 0x150, 0x152, 0x154, 0x160, 0x170
 # AX, interrupt, IF of the caller, key. 0C07h drops a key typed ahead, but must

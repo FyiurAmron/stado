@@ -3,15 +3,17 @@ import argparse
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
-from runner import command
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from harness import ROOT, command
 
 
 def check(runner, wine=False):
     # KeyPressed leaves the first letter pending; ReadKey after the
     # introduction consumes the space before the first movement command.
     commands = b"CZLOWIEK\r\nTEX\x7fST\n POLNOC\nEXIT\nPOLODNIE\nEXIT\n"
-    scratch = pathlib.Path(__file__).resolve().parents[1] / "build/tmp"
+    scratch = ROOT / "build/tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
         env = os.environ.copy()

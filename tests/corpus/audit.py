@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 
 
-TOOL = Path(__file__).resolve().parents[1]
+TOOL = Path(__file__).resolve().parents[2]
 SCRATCH = TOOL / "build/tmp/static-audit"
 CC = os.getenv("CC") or shutil.which("clang") or "gcc"
 
@@ -610,7 +610,7 @@ int main(int argc, char **argv) {
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
         binary = Path(tmp) / "dispatch"
         subprocess.run(
-            [CC, "-std=gnu11", "-iquote", str(TOOL / "runtime"),
+            [CC, "-std=gnu11", "-iquote", str(TOOL / "src/runtime"),
              "-iquote", str(directory), "-x", "c", "-", str(directory / "image.c"),
              "-o", str(binary)], input=source, text=True, timeout=90, cwd=tmp,
             check=True, env=dict(os.environ, TMPDIR=tmp),
@@ -689,7 +689,7 @@ def audit(exe, output, directory):
     source = (directory / "image.c").read_text().split("tpc_image[] = {")[-1]
     emitted = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2}),", source))
     require(emitted == image, "generated image differs from relocated input")
-    for folder in (TOOL / "runtime", directory):
+    for folder in (TOOL / "src/runtime", directory):
         for path in folder.rglob("*.[ch]"):
             source_check(path, path.read_text())
     scripts = (TOOL / "tools/build.sh", TOOL / "tools/toolchain.sh")
@@ -706,7 +706,7 @@ def audit(exe, output, directory):
     blocks = generated_blocks(directory)
     dispatch = (directory / "blocks_dispatch.c").read_text()
     dynamic = closure(rows, blocks, dispatch, entry, functions, image)
-    print(linked_transfers(output, blocks, directory, TOOL / "runtime",
+    print(linked_transfers(output, blocks, directory, TOOL / "src/runtime",
                            os.getenv("STADO_OPT", "-O3")))
     counts = Counter(kind for _, kind, _ in rows.values())
     require(counts["seam"], "no service seams")

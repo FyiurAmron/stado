@@ -1,4 +1,4 @@
-/* Native runtime regression cases. Run with tests/runtime.sh. */
+/* Native runtime regression cases. Run with tests/runtime/runtime.sh. */
 #include "cpu.h"
 #include "backend.h"
 #include "vga.h"

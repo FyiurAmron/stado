@@ -12,8 +12,8 @@ From the project root on Linux x86-64, with Cargo dependencies cached:
 exe=corpus/ext/BOMBKI/BOMBKI.EXE
 out=build/tmp/bombki
 ./tools/build.sh "$exe" "$out"
-python3 tests/audit.py "$exe" "$out" "$out.gen"
-python3 tests/bombki.py "$out"
+python3 tests/corpus/audit.py "$exe" "$out" "$out.gen"
+python3 tests/corpus/bombki.py "$out"
 "$out"
 ```
 

@@ -6,9 +6,11 @@ from pathlib import Path
 from random import Random
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
-from check import ROOT, SCRATCH, find_dosbox, run_dosbox
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, SCRATCH, find_dosbox, run_dosbox
 
 ALL = 0x8D5
 SZP = 0xC4

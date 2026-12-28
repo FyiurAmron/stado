@@ -6,7 +6,7 @@ case "$opt" in
     -O[0123gsz]) ;;
     *) echo "STADO_OPT must be -O0, -O1, -O2, -O3, -Og, -Os or -Oz" >&2; exit 2 ;;
 esac
-runtime="$here/runtime"
+runtime="$here/src/runtime"
 runner=runner
 if [[ $target == windows ]]; then
     cc=${WINCC:-x86_64-w64-mingw32-gcc}
@@ -55,7 +55,7 @@ build_runtime() {
     "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$implementation" -o backend.o
     local objects=(backend.o)
     if [[ $backend != mini ]]; then
-        "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$runtime/platform/midi/$target.c" -o midi.o
+        "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$runtime/midi/$target.c" -o midi.o
         objects+=(midi.o)
     fi
     if [[ $backend == sdl3 ]]; then

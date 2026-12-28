@@ -7,7 +7,7 @@ the same when stdin or stdout is redirected (`sys`) or there is no window
 
 ## Driver
 
-`runtime/common/mouse.c` implements functions 00h-0Bh, 0Fh, 10h, 13h,
+`src/runtime/common/mouse.c` implements functions 00h-0Bh, 0Fh, 10h, 13h,
 15h-17h, 1Ah, 1Bh, 1Dh-21h and 24h. Other functions trap.
 
 - Position follows the host pointer: display area to virtual screen (640x200
@@ -31,8 +31,8 @@ differs from what the BIOS mode implies, and `mouse_display(0, 0)` to return.
 
 ## Backends
 
-`backend_mouse` in `runtime/backend.h` is the whole interface.
-`runtime/backend/mouse_queue.h` holds the shared event queue.
+`backend_mouse` in `src/runtime/backend.h` is the whole interface.
+`src/runtime/backend/mouse_queue.h` holds the shared event queue.
 
 - `sdl3`: letterbox aware. The host pointer is hidden over the window while
   the guest uses the mouse. `STADO_MOUSE_GRAB=1` selects relative mode with

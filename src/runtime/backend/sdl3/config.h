@@ -1,6 +1,6 @@
 /* Included by sdl3.c. Each setting comes from its environment variable, else
    from .stado-config in the startup directory. DOS programs cannot see the
-   file: its name is not 8.3. Keep config/default in step with this table. */
+   file: its name is not 8.3. Keep default.config in step with this table. */
 #include <errno.h>
 
 enum { KEY_F11 = 1, KEY_ALT_ENTER = 2, KEY_WIN_ENTER = 4 };

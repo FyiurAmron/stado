@@ -111,20 +111,20 @@ status 125.
 
 ```sh
 cargo test --offline --locked
-tests/runtime.sh
-python3 -B tests/branches.py  # requires DOSBox-X
-python3 -B tests/ticks.py     # requires DOSBox-X
+tests/runtime/runtime.sh
+python3 -B tests/translator/branches.py  # requires DOSBox-X
+python3 -B tests/translator/ticks.py     # requires DOSBox-X
 ```
 
 Platform and backend tests require no DOS executables. Windows tests use Wine.
 
 ```sh
-tests/platform.sh linux mini
-tests/platform.sh linux sys
-tests/platform.sh linux sdl3
-tests/platform.sh windows mini
-tests/platform.sh windows sys
-tests/platform.sh windows sdl3
+tests/runtime/platform.sh linux mini
+tests/runtime/platform.sh linux sys
+tests/runtime/platform.sh linux sdl3
+tests/runtime/platform.sh windows mini
+tests/runtime/platform.sh windows sys
+tests/runtime/platform.sh windows sdl3
 ```
 
 See the [test corpus](corpus/README.md) for attached corpus checks and

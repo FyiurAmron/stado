@@ -6,5 +6,12 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 
+[lib]
+path = "src/translator/lib.rs"
+
+[[bin]]
+name = "stado"
+path = "src/translator/main.rs"
+
 [dependencies]
 capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }

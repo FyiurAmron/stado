@@ -1,5 +1,5 @@
 /* x87 runtime against long double arithmetic and known encodings. Run with
-   tests/runtime.sh. */
+   tests/runtime/runtime.sh. */
 #include "fpu.h"
 #include <assert.h>
 #include <math.h>

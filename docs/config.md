@@ -5,7 +5,7 @@
 never writes it. Without the file, the defaults below apply. `mini` and `sys`
 do not read it.
 
-[`config/default`](../config/default) is a template with every setting
+[`default.config`](../src/runtime/backend/sdl3/default.config) is a template with every setting
 commented out. The corpus build scripts in `tools/` copy it next to
 `sdl3` runners unless a `.stado-config` is already there. A `.stado-config` in
 the corpus item's directory takes the place of the template.
@@ -36,7 +36,7 @@ warning and are ignored.
 - `filter = xbr` smooths edges in graphics modes on the GPU. It selects SDL's
   OpenGL renderer and needs OpenGL 3.0; otherwise the runner prints a warning
   and uses `nearest`. The shader is Hyllian's xBR-lv2 multipass (MIT, see
-  [xbr.h](../runtime/backend/sdl3/xbr.h)).
+  [xbr.h](../src/runtime/backend/sdl3/xbr.h)).
 
 ## Gamepad keys
 

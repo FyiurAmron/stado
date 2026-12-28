@@ -4,12 +4,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
-from runner import command
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, command
 
 
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(directory, wine, console):
