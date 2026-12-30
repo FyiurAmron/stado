@@ -34,6 +34,11 @@ void mouse_init(void);
 int mouse_service(void);
 int mouse_overlay(uint16_t *value); /* text cell under the cursor, or -1 */
 int mouse_active(void); /* the guest has called the driver */
+/* The active translation supplies the resident far entries it discovered. */
+struct mouse_handler { uint16_t cs, ip; };
+extern const struct mouse_handler *mouse_handlers;
+int mouse_irq(uint64_t ns);
+int mouse_return(void);
 /* Displayed pixels, for modes BIOS does not describe. Zero: BIOS mode. */
 void mouse_display(unsigned width, unsigned height);
 void midi_reset(void);

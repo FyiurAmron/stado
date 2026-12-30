@@ -245,6 +245,64 @@ static void state(void)
     assert(!mouse_service());
 }
 
+static void callbacks(void)
+{
+    static const struct mouse_handler handlers[] = {{TPC_LOAD, 0x80}, {0, 0}};
+    move(40, 50, 320, 200);
+    call(3, 0, 0, 0);
+    mouse_handlers = handlers;
+    call(0, 0, 0, 0);
+    /* A CS alias of a known root is not the installed far address. */
+    sregs[ES] = TPC_LOAD + 1;
+    wregs[AX] = 0x0c;
+    wregs[CX] = 0x60;
+    wregs[DX] = 0x70;
+    assert(!mouse_service());
+    sregs[ES] = TPC_LOAD;
+    move(10, 20, 320, 200); /* input already queued during installation */
+    call(0x0c, 0, 0x60, 0x80); /* middle button down and up only */
+    call(3, 0, 0, 0);
+    expect(0, 320, 100); /* no IRQ since reset */
+    call(0x0b, 0, 0, 0);
+    assert(!mouse_irq(1000000)); /* movement alone */
+    host.buttons = 4;
+    uint16_t sp = wregs[SP], ds = sregs[DS];
+    ip = 0x42;
+    high_words[AX] = 0x1234;
+    flags_high = 0x7000;
+    CF = DF = 1;
+    assert(mouse_irq(2000000) && !IF && !DF);
+    assert(sregs[CS] == TPC_LOAD && ip == 0x80 && wregs[AX] == 0x20);
+    expect(4, 20, 20);
+    uint16_t dx = wregs[SI], dy = wregs[DI];
+    assert((int16_t)dx == -30 && (int16_t)dy == -30);
+    host.buttons = 0;
+    assert(!mouse_irq(3000000)); /* no nested callbacks */
+    sregs[DS] = high_words[AX] = flags_high = CF = 0;
+    ip = PopWord();
+    sregs[CS] = PopWord();
+    assert(dos_vector() && sregs[CS] == TPC_LOAD && ip == 0x42);
+    assert(wregs[SP] == sp && sregs[DS] == ds && high_words[AX] == 0x1234 && IF && CF && DF);
+    assert(flags_high == 0x7000);
+    flags_high = 0;
+    DF = 0;
+    call(0x0b, 0, 0, 0); /* callback did not consume the motion */
+    expect(0, dx, dy);
+    sregs[ES] = 0x7000;
+    call(0x16, 0, 0, 0x100);
+    call(0x21, 0, 0, 0);
+    assert(!mouse_irq(4000000));
+    call(0x17, 0, 0, 0x100);
+    call(0x14, 0, 0, 0);
+    assert(wregs[CX] == 0x60 && wregs[DX] == 0x80 && sregs[ES] == TPC_LOAD);
+    assert(!mouse_irq(5000000));
+    mouse_handlers = NULL;
+    sregs[ES] = 0x7000;
+    wregs[AX] = 0x17;
+    wregs[DX] = 0x100;
+    assert(!mouse_service()); /* state from another translation */
+}
+
 void tpc_run(void)
 {
     absent();
@@ -257,6 +315,7 @@ void tpc_run(void)
     buttons();
     graphics();
     state();
+    callbacks();
     puts("INT 33h passed");
     exit(0);
 }

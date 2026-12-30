@@ -223,6 +223,15 @@ fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Result<(), Str
         }
     }
     seam::analyze(image, &mut expected)?;
+    if plan.mouse != expected.mouse {
+        return Err("mouse handlers differ from discovery".into());
+    }
+    for &handler in &plan.mouse {
+        let at = discover::linear(handler);
+        if !plan.roots.contains(&at) {
+            report.add("missing mouse callback root", at, "INT 33h");
+        }
+    }
     if plan.irq != expected.irq {
         report.add(
             "invalid interrupt polling",

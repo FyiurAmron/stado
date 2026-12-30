@@ -20,6 +20,9 @@ pub struct Link {
 pub struct Plan {
     pub link: Option<Link>,
     pub irq: bool,
+    /// Resident INT 33h callbacks. Keep the segment as well as the offset:
+    /// a different CS alias can change the handler's near transfers.
+    pub mouse: BTreeSet<(u16, u16)>,
     /// The image computes with x87, so it needs a present coprocessor.
     pub x87: bool,
     /// All CS values observed at explicit CS-relative memory accesses.

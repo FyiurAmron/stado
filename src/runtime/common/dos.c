@@ -496,10 +496,14 @@ static inline void service_return(uint8_t n)
 }
 
 /* Guest code can chain to a default vector by far call, jump or return.
-   Return zero if CS:IP is neither an address set by the loader or key_wait
-   nor the built-in voice driver. */
+   Return zero if CS:IP is neither an address set by the loader, key_wait or
+   the mouse driver nor the built-in voice driver. */
 int dos_vector(void)
 {
+#ifdef STADO_MOUSE_CALLBACKS
+    if (mouse_return())
+        return 1;
+#endif
     int service = !sregs[CS] && ip < 2 * AGAIN ? ip % AGAIN :
                   sregs[CS] == EMS_SEG && ip == EMS_OFF ? 0x67 :
                   sregs[CS] == DUMMY_SEG && ip == DUMMY_OFF ? 0x28 : -1;

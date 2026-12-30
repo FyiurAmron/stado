@@ -86,6 +86,10 @@ int service_irq(void)
         DELIVER(vector);
         return 1;
     }
+#ifdef STADO_MOUSE_CALLBACKS
+    if (!(pic_mask & 0x10) && mouse_irq(ns)) /* serial mouse on IRQ4 */
+        return 1;
+#endif
     return 0;
 }
 

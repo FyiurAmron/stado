@@ -193,6 +193,9 @@ fn dispatch(
     if plan.x87 {
         out.push_str(X87);
     }
+    if !plan.mouse.is_empty() {
+        out.push_str("#include \"mouse_handlers.h\"\n");
+    }
     if vga {
         // Tell the runtime that planes are reachable.
         out.push_str(
@@ -251,6 +254,9 @@ void tpc_run(void)
     if plan.x87 {
         out.push_str("    fpu_init();\n");
     }
+    if !plan.mouse.is_empty() {
+        out.push_str("    mouse_handlers = handlers;\n");
+    }
     if link.is_some() {
         out.push_str("    link_depth = link_active = link_loaded = 0;\n");
     }
@@ -278,6 +284,16 @@ pub(crate) fn emit_named(
     let write = |path: &Path, text: String| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
+    if !plan.mouse.is_empty() {
+        let mut table = String::from(
+            "#include \"devices.h\"\nstatic const struct mouse_handler handlers[] = {\n",
+        );
+        for (cs, ip) in &plan.mouse {
+            writeln!(table, "    {{ TPC_LOAD + 0x{cs:x}, 0x{ip:x} }},").unwrap();
+        }
+        table.push_str("    { 0, 0 }\n};\n");
+        write(&out.join("mouse_handlers.h"), table)?;
+    }
     // CRTs that construct a color text pointer in memory can update
     // attributes separately from characters. Keep byte stores cheap in
     // translations with no such video segment initialization.

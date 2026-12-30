@@ -17,6 +17,10 @@ static struct {
     uint16_t area[4], excluded;
     uint16_t ratio[2], speed[2], threshold, page;
     struct { uint16_t count, x, y; } edge[2][BUTTONS];
+#ifdef STADO_MOUSE_CALLBACKS
+    uint16_t mask;
+    struct mouse_handler handler;
+#endif
 } driver;
 
 static struct backend_mouse host;
@@ -128,7 +132,7 @@ static void draw(void)
         backend_cursor(mem[0x451] * COLS + mem[0x450]);
 }
 
-static void poll_host(void)
+static unsigned poll_host(void)
 {
     if (mode != mem[0x449]) { /* a mode set erases the cursor */
         mode = mem[0x449];
@@ -140,10 +144,12 @@ static void poll_host(void)
     host.pointer = !text_mode() && visible();
     unsigned before = host.buttons;
     if (!backend_mouse(&host))
-        return;
+        return 0;
+    unsigned events = host.dx || host.dy;
     travel[0] += host.dx;
     travel[1] += host.dy;
     if (host.x != seen_x || host.y != seen_y) {
+        events |= 1;
         unsigned width, height;
         screen(&width, &height);
         /* Reach all of a range set for a mode the driver does not know. */
@@ -159,10 +165,12 @@ static void poll_host(void)
         if (!((before ^ host.buttons) >> i & 1))
             continue;
         unsigned release = !(host.buttons >> i & 1);
+        events |= 2u << (2 * i + release);
         ++driver.edge[release][i].count;
         driver.edge[release][i].x = guest_x();
         driver.edge[release][i].y = guest_y();
     }
+    return events;
 }
 
 static void reset(void)
@@ -181,6 +189,14 @@ static void reset(void)
        lead from there to the host pointer, so that programs which only
        integrate mickeys stay aligned with it. */
     seen_x = seen_y = 0x8000;
+#ifdef STADO_MOUSE_CALLBACKS
+    /* A callback client can use the reset position to measure the virtual
+       screen. An already stationary host pointer is not a movement. */
+    if (mouse_handlers) {
+        seen_x = host.x;
+        seen_y = host.y;
+    }
+#endif
     travel[0] = host.x;
     travel[1] = host.y;
     reported[0] = reported[1] = 0x8000;
@@ -192,7 +208,7 @@ static void reset(void)
    the height of a displayed pixel on a 4:3 screen. By convention, programs
    take 320x200 and 640x400 pixels as square. Differences of rounded positions
    sum exactly, whatever the polling rate. */
-static uint16_t mickeys(unsigned axis)
+static uint16_t mickeys(unsigned axis, int consume)
 {
     unsigned width = frame_width, height = frame_height;
     if (!width)
@@ -201,14 +217,87 @@ static uint16_t mickeys(unsigned axis)
         width = height == 200 || height == 400 ? height * 8 / 5 : height * 4 / 3;
     int size = axis ? height : width;
     int64_t delta = (travel[axis] * size >> 16) - (reported[axis] * size >> 16);
-    reported[axis] = travel[axis];
+    if (consume)
+        reported[axis] = travel[axis];
     return delta;
 }
+
+#ifdef STADO_MOUSE_CALLBACKS
+const struct mouse_handler *mouse_handlers;
+
+static int known_handler(struct mouse_handler handler)
+{
+    for (const struct mouse_handler *h = mouse_handlers; h && h->cs; ++h)
+        if (h->cs == handler.cs && h->ip == handler.ip)
+            return 1;
+    return 0;
+}
+
+/* The user routine returns with RETF and can destroy registers, including
+   DS and BP. Keep the interrupted state separate from the driver state
+   that a program can save and restore with 16h/17h. */
+enum { MOUSE_RETURN = DUMMY_OFF + 1 };
+static struct {
+    uint16_t regs[8], high[8], segs[6], ip, flags;
+    int busy;
+} interrupted;
+
+int mouse_irq(uint64_t ns)
+{
+    static uint64_t next;
+    if (!active || disabled || !driver.mask || interrupted.busy || ns < next)
+        return 0;
+    next = ns + 1000000;
+    unsigned events = poll_host();
+    draw();
+    if (!(events & driver.mask))
+        return 0;
+
+    interrupted.busy = 1;
+    memcpy(interrupted.regs, wregs, sizeof wregs);
+    memcpy(interrupted.high, high_words, sizeof high_words);
+    memcpy(interrupted.segs, sregs, sizeof sregs);
+    interrupted.ip = ip;
+    interrupted.flags = CompressFlags() | flags_high;
+    IF = TF = DF = 0;
+    PushWord(DUMMY_SEG);
+    PushWord(MOUSE_RETURN);
+    wregs[AX] = events;
+    wregs[BX] = host.buttons;
+    wregs[CX] = guest_x();
+    wregs[DX] = guest_y();
+    wregs[SI] = mickeys(0, 0);
+    wregs[DI] = mickeys(1, 0);
+    sregs[CS] = driver.handler.cs;
+    ip = driver.handler.ip;
+    return 1;
+}
+
+int mouse_return(void)
+{
+    if (!interrupted.busy || sregs[CS] != DUMMY_SEG || ip != MOUSE_RETURN)
+        return 0;
+    if (sregs[SS] != interrupted.segs[SS] || wregs[SP] != interrupted.regs[SP])
+        tpc_trap("unbalanced mouse callback stack", ip);
+    memcpy(wregs, interrupted.regs, sizeof wregs);
+    memcpy(high_words, interrupted.high, sizeof high_words);
+    memcpy(sregs, interrupted.segs, sizeof sregs);
+    ip = interrupted.ip;
+    ExpandFlags(interrupted.flags);
+    flags_high = interrupted.flags & 0x7000;
+    interrupted.busy = 0;
+    return 1;
+}
+#endif
 
 /* Without a device, the vector points at the BIOS IRET like a machine
    with no driver loaded. */
 void mouse_init(void)
 {
+#ifdef STADO_MOUSE_CALLBACKS
+    mouse_handlers = NULL;
+    interrupted.busy = 0;
+#endif
     active = 0;
     drawn = -1;
     mode = mem[0x449];
@@ -264,7 +353,12 @@ int mouse_service(void)
         active = 1;
         reset();
     }
-    poll_host();
+#ifdef STADO_MOUSE_CALLBACKS
+    /* IRQ4 owns the queue from installation onward. A report that arrives
+       between reset and installation must reach the new callback. */
+    if (!driver.mask && function != 0x0c && function != 0x14)
+#endif
+        poll_host();
     switch (function) {
     case 0x01:
         driver.excluded = 0;
@@ -308,19 +402,38 @@ int mouse_service(void)
         }
         break;
     case 0x0b:
-        wregs[CX] = mickeys(0);
-        wregs[DX] = mickeys(1);
+        wregs[CX] = mickeys(0, 1);
+        wregs[DX] = mickeys(1, 1);
         break;
-    case 0x0c: case 0x18:
-        /* Nothing proves the handler is translated. Removal is harmless. */
+#ifndef STADO_MOUSE_CALLBACKS
+    case 0x0c:
+#endif
+    case 0x18: /* alternate handlers: removal only */
         if (wregs[CX] & 0xff)
             return 0;
         break;
+#ifdef STADO_MOUSE_CALLBACKS
+    case 0x0c: case 0x14: {
+        uint16_t mask = wregs[CX] & 0xff;
+        struct mouse_handler handler = {sregs[ES], wregs[DX]};
+        if (mask && !known_handler(handler))
+            return 0;
+        if (function == 0x14) {
+            wregs[CX] = driver.mask;
+            wregs[DX] = driver.handler.ip;
+            sregs[ES] = driver.handler.cs;
+        }
+        driver.mask = mask;
+        driver.handler = mask ? handler : (struct mouse_handler){0};
+        break;
+    }
+#else
     case 0x14:
         if (wregs[CX] & 0xff)
             return 0;
         wregs[CX] = wregs[DX] = sregs[ES] = 0;
         break;
+#endif
     case 0x0f:
         if (wregs[CX])
             driver.ratio[0] = wregs[CX];
@@ -339,6 +452,12 @@ int mouse_service(void)
     case 0x16: copy_state(0); break;
     case 0x17:
         copy_state(1);
+#ifdef STADO_MOUSE_CALLBACKS
+        if (driver.mask && !known_handler(driver.handler)) {
+            driver.mask = 0;
+            return 0;
+        }
+#endif
         place(driver.x, driver.y);
         break;
     case 0x1a:

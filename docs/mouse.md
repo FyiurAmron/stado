@@ -7,8 +7,9 @@ the same when stdin or stdout is redirected (`sys`) or there is no window
 
 ## Driver
 
-`src/runtime/common/mouse.c` implements functions 00h-0Bh, 0Fh, 10h, 13h,
-15h-17h, 1Ah, 1Bh, 1Dh-21h and 24h. Other functions trap.
+`src/runtime/common/mouse.c` implements functions 00h-0Ch, 0Fh, 10h,
+13h-17h, 1Ah, 1Bh, 1Dh-21h and 24h. Function 18h accepts only removal
+of an alternate handler. Other functions trap.
 
 - Position follows the host pointer: display area to virtual screen (640x200
   in text, CGA and 13h; 640x350 and 640x480 in the EGA and VGA modes), then
@@ -19,15 +20,33 @@ the same when stdin or stdout is redirected (`sys`) or there is no window
   400 lines, which programs take as square pixels). The first motion after a reset leads from the screen
   center to the host pointer, so programs that only integrate mickeys stay
   aligned with it at 1:1 speed.
-- Each call consumes at most one button change, so slow polls miss no click.
+- A poll consumes at most one button change. With a handler installed,
+  IRQ4 polls the host and INT 33h reads the resulting state.
 - The text cursor is drawn over the page; guest memory keeps the plain cell.
   Graphics cursors are not composed: the host pointer is shown instead, and
   09h is ignored.
-- Event handlers (0Ch, 14h, 18h) trap unless the mask is zero. Handler
-  addresses are not discovered statically.
 
 Video code calls `mouse_display(width, height)` when the displayed size
 differs from what the BIOS mode implies, and `mouse_display(0, 0)` to return.
+
+## Event handlers
+
+Functions 0Ch and 14h install or exchange a resident far handler. A zero
+mask removes it. For a nonzero mask, ES:DX must match a statically discovered
+entry for the active image, including after a 17h state restore. The
+[translator](../src/translator/vectors.rs) recognizes immediate AX and CX
+followed by copying CS into ES and loading DX with a constant offset.
+Other handler addresses trap. Reset clears the registration.
+
+At translated block boundaries with interrupts enabled and IRQ4 unmasked,
+the driver checks for movement (bit 0) and button presses and releases
+(bits 1-6, left, right, middle). If any bit matches the mask, the handler
+receives the events in AX, buttons in BX, position in CX:DX and motion
+since the last 0Bh in SI:DI. It returns with RETF. The driver restores the
+interrupted registers and flags and prevents nested mouse callbacks.
+
+On Linux, `python3 -B tests/translator/mouse.py` builds a small DOS program
+with GNU `as` and `ld` and sends a click through the `sys` terminal backend.
 
 ## Backends
 

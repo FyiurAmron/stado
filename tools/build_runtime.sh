@@ -16,6 +16,8 @@ trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
 (
     cd "$work"
+    # A reusable library can be linked with images that install mouse handlers.
+    flags+=(-DSTADO_MOUSE_CALLBACKS)
     build_runtime
 )
 mv "$work"/libstado-*.a "$3/"

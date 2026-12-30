@@ -9,6 +9,46 @@ pub fn irq(n: u8) -> bool {
     matches!(n, 8..=15 | 0x1c | 0x70..=0x77)
 }
 
+// INT 33h: set or exchange the event handler. Both forms put the handler's
+// own CS in ES and take DX from a constant offset. A zero mask removes it.
+pub(crate) fn mouse(decoder: &Decoder, image: &Image, cs: u16, at: usize) -> Option<Address> {
+    use crate::Op::{Imm, Mem, Reg as R};
+    use crate::Reg::*;
+    use Opcode::*;
+    let before = image.code.get(linear((cs, 0))..at)?;
+    [14, 11].into_iter().find_map(|len| {
+        let start = before.len().checked_sub(len)?;
+        let [service, events, src, dest, offset] = decoder.sequence(before, start)?;
+        if service.opcode != Mov
+            || !matches!(service.ops[..], [R(AX), Imm(0x0c | 0x14)])
+            || events.opcode != Mov
+            || !matches!(events.ops[..], [R(CX), Imm(mask)] if mask as u8 != 0)
+            || offset.at + offset.bytes.len() != before.len()
+            || image
+                .relocs
+                .range((at - len).saturating_sub(1)..at + 2)
+                .next()
+                .is_some()
+        {
+            return None;
+        }
+        let ip = match (offset.opcode, offset.ops.as_slice()) {
+            (
+                Lea,
+                [R(DX), Mem {
+                    base: Absent,
+                    index: Absent,
+                    disp,
+                    ..
+                }],
+            ) if src.is(Mov, &[R(DX), R(CS)]) && dest.is(Mov, &[R(ES), R(DX)]) => *disp,
+            (Mov, [R(DX), Imm(ip)]) if src.is(Push, &[R(CS)]) && dest.is(Pop, &[R(ES)]) => *ip,
+            _ => return None,
+        };
+        Some((cs, ip as u16))
+    })
+}
+
 // MOV AH,25h; MOV AL,n; LDS DX,CS:[pointer]; INT 21h.
 pub(crate) fn installed(image: &Image, cs: u16, at: usize) -> Option<(u8, Address)> {
     let &[.., 0xb4, 0x25, 0xb0, n, 0x2e, 0xc5, 0x16, a, b] = image.code.get(..at)? else {
@@ -194,6 +234,36 @@ mod tests {
             ip: 0,
             relocs: Default::default(),
         }
+    }
+
+    #[test]
+    fn mouse_callback_is_a_far_root_only_for_an_installation() {
+        let mut img = image(&[0; 0x21]);
+        img.cs = 1;
+        img.code[16..30].copy_from_slice(&[
+            0xb8, 0x14, 0, 0xb9, 1, 0, 0x0e, 0x07, 0xba, 16, 0, 0xcd, 0x33, 0xc3,
+        ]);
+        img.code[32] = 0xcb;
+        let mut plan = discover(&img).unwrap();
+        assert!(plan.irq && plan.roots.contains(&32));
+        assert_eq!(plan.mouse, [(1, 16)].into());
+        crate::seam::analyze(&img, &mut plan).unwrap();
+        crate::verify::verify(&img, &plan).unwrap();
+        plan.mouse.clear();
+        assert!(crate::verify::verify(&img, &plan).is_err());
+        plan.mouse.insert((1, 16));
+        plan.roots.remove(&32);
+        assert!(crate::verify::verify(&img, &plan).is_err());
+        assert!(crate::discover::overlay(&img, 0x100, &[16].into()).is_err());
+        img.relocs.insert(25);
+        assert_eq!(mouse(&Decoder::new(false).unwrap(), &img, 1, 27), None);
+        img.relocs.clear();
+        img.code[20] = 0;
+        let plan = discover(&img).unwrap();
+        assert!(plan.mouse.is_empty() && !plan.irq && !plan.code.contains_key(&32));
+        img.code[20] = 1;
+        img.code[25] = 17;
+        assert!(discover(&img).unwrap_err().contains("outside load module"));
     }
 
     #[test]

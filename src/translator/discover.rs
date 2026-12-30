@@ -384,6 +384,9 @@ pub(crate) fn executable(exe: &crate::mz::Executable) -> Result<Plan, String> {
 pub(crate) fn overlay(image: &Image, frame: u16, roots: &BTreeSet<u16>) -> Result<Plan, String> {
     let entries = roots.iter().map(|&ip| (0, ip)).collect();
     let (plan, error) = walk_from(image, true, Some(frame), crate::indirect::resolve, entries)?;
+    if !plan.mouse.is_empty() {
+        return Err("mouse callback in a replaceable overlay".into());
+    }
     error.map_or(Ok(plan), Err)
 }
 
@@ -613,6 +616,14 @@ fn walk_from(
                     plan.roots.insert(linear(next));
                 }
                 pending.push(next);
+            }
+            if i.bytes == [0xcd, 0x33] {
+                if let Some(handler) = vectors::mouse(&decoder, image, seg, at) {
+                    plan.irq = true;
+                    plan.mouse.insert(handler);
+                    plan.roots.insert(linear(handler));
+                    pending.push(handler);
+                }
             }
             // DOS set-vector: mov dx,handler; push cs; pop ds; mov ax,25xxh; int 21h.
             // Borland loads AX first.
