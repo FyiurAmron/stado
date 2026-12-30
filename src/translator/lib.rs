@@ -12,6 +12,7 @@ mod data_transfer;
 mod decode;
 pub mod discover;
 pub mod emit;
+mod exepack;
 mod fpu;
 mod i386;
 mod image;
@@ -67,15 +68,12 @@ fn generate_mz(
     out: &Path,
     prefix: &str,
 ) -> Result<linked::Metadata, String> {
-    let image = crate::mz::parse(data)?;
+    let mz::Executable { image, ss, sp } = mz::parse(data)?;
     let loaded = reloc::relocate(&image)?;
     let mut plan = discover::discover(&image)?;
     seam::analyze(&image, &mut plan)?;
     verify::verify(&image, &plan)?;
 
-    // mz::parse validated the full fixed header before these reads.
-    let ss = u16::from_le_bytes([data[14], data[15]]);
-    let sp = u16::from_le_bytes([data[16], data[17]]);
     let dir = exe.parent().ok_or("missing compiler directory")?;
     let source = image_source(&image, &loaded, ss, sp, dir);
     let (manifest, traps) = manifest(&image, &plan)?;
@@ -196,7 +194,7 @@ mod tests {
     fn borland_corpus() {
         for (name, irq) in [("HELPME", false), ("PIZZA", true), ("GAME", true)] {
             let path = format!("corpus/ext/SKUNNY/{name}.EXE");
-            let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+            let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
             let mut plan = discover::discover(&image).unwrap();
             seam::analyze(&image, &mut plan).unwrap();
             verify::verify(&image, &plan).unwrap();
@@ -214,7 +212,7 @@ mod tests {
     #[ignore = "uses the SCORCH executable"]
     fn borland_function_pointers() {
         let path = "corpus/ext/SCORCH.15/SCORCH.EXE";
-        let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+        let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
         let mut plan = discover::discover(&image).unwrap();
         seam::analyze(&image, &mut plan).unwrap();
         // setvect() installs the keyboard, timer and Ctrl-C handlers.
@@ -256,7 +254,7 @@ mod tests {
     fn borland_2_startup() {
         for (name, irq) in [("ex", true), ("register", false), ("upgrade", false)] {
             let path = format!("corpus/ext/EXCEL/{name}.exe");
-            let image = mz::parse(&fs::read(path).unwrap()).unwrap();
+            let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
             let mut plan = discover::discover(&image).unwrap();
             seam::analyze(&image, &mut plan).unwrap();
             verify::verify(&image, &plan).unwrap();

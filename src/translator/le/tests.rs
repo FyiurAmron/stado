@@ -212,7 +212,7 @@ fn ordinary_mz_overlays_are_not_scanned_for_le_signatures() {
     let mut data = sample();
     data[BW] = 0;
     assert!(load(&data).unwrap().is_none());
-    assert_eq!(mz::parse(&data).unwrap().code, data[64..BW]);
+    assert_eq!(mz::parse(&data).unwrap().image.code, data[64..BW]);
     data[24] = 28;
     put(&mut data, 0x3c, LE as u32);
     assert!(load(&data).unwrap().is_none());

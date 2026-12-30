@@ -101,6 +101,7 @@ level (default `-O3`).
 3. The runtime maintains x86 registers, flags and guest memory. Interrupts
    invoke native services or branch to installed guest handlers.
 
+The translator expands EXEPACK programs with a 16-byte header at build time.
 Self-modifying code (except `ADD` constants in DOS/4GW programs), runtime
 unpacking and overlays are unsupported.
 Unsupported instructions and unresolved indirect sites stop generation.

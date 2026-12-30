@@ -1178,7 +1178,7 @@ mod tests {
                         .join(dir)
                 });
             let exe = std::fs::read(path.join("TPC.EXE")).unwrap();
-            let img = crate::mz::parse(&exe).unwrap();
+            let img = crate::mz::parse(&exe).unwrap().image;
             let mut plan = crate::discover::discover(&img).unwrap();
             crate::seam::analyze(&img, &mut plan).unwrap();
             crate::verify::verify(&img, &plan).unwrap();

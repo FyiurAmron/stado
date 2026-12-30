@@ -195,7 +195,7 @@ mod tests {
                         .join(dir)
                 });
             let exe = std::fs::read(path.join("TPC.EXE")).unwrap();
-            let img = crate::mz::parse(&exe).unwrap();
+            let img = crate::mz::parse(&exe).unwrap().image;
             let data = relocate(&img).unwrap();
             assert_eq!(img.relocs.len(), count);
 
