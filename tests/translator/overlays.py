@@ -73,10 +73,10 @@ def program():
     call(0x147)  # near-call slot patches the wrapper's far JMP operand
     emit("2e3b066001")
     check("74", 6)  # MOV AX,relocated driver segment
-    # Exercise the direct slot.
+    # Exercise a supported opcode patch. The driver XORs ES:[DI] with AL.
     emit("bf8001 b030")
     call()
-    emit("26803d30")
+    emit("26803d65")
     check("74", 7)
     # If requested, try a stale slot after releasing or shrinking its allocation.
     emit("1e07 b449 803e000002 7505 b44a bb0100 cd21")
@@ -100,12 +100,12 @@ def program():
             + mz(inner, [16], 2))
 
 
-def driver(marker=0, finish=b"\xcb"):
+def driver(marker=0, patch=0x30, initial=0x88, finish=b"\xcb"):
     body = bytearray(0x40)
     body[0] = marker
     struct.pack_into("<7H", body, 0x28, 0, 0, 0, 0, 2, 0x40, 0x40)
     body += bytes.fromhex("2e803e010000 750a 2ec606010001 b80000 cb")
-    body += bytes.fromhex("268805") + finish
+    body += bytes([0xb0, patch]) + bytes.fromhex("2ea25900") + bytes([0x26, initial, 0x05]) + finish
     return mz(body, [0x28, 0x2a, 0x4f])
 
 
@@ -136,7 +136,8 @@ def main():
                 (64 + 0x30, 0, b"invalid driver export range"),
                 (64 + 0x2e, 255, b"invalid driver export range"),
                 (64 + 0x32, 1, b"driver export outside code"),
-                (64 + 0x34, 0xffff, b"driver export outside code"),):
+                (64 + 0x34, 0xffff, b"driver export outside code"),
+                (64 + 0x56, 0x5a, b"dynamic code")):  # patch ModRM, not opcode
             bad = bytearray(driver())
             struct.pack_into("<H", bad, offset, value)
             module.write_bytes(bad)
@@ -171,6 +172,13 @@ def main():
             module.write_bytes(driver(marker))
             subprocess.run(build, check=True)
             run(125, b"unknown indirect destination in driver slot")
+        module.write_bytes(driver(patch=0x90))
+        subprocess.run(build, check=True)
+        run(125, b"unknown driver pixel operation")
+        for initial in (0x30, 0x20, 0x08):
+            module.write_bytes(driver(initial=initial))
+            subprocess.run(build, check=True)
+            run(0)
         for depth in (1, 128, 129, 512):
             exe.write_bytes(recursive(depth))
             subprocess.run([ROOT / "tools/build.sh", exe, runner], check=True)

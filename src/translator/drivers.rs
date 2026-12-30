@@ -146,6 +146,63 @@ pub(crate) fn seams(image: &Image, plan: &mut Plan) -> Result<(), String> {
                     ));
                 }
             }
+            // Drivers select a byte raster operation by patching only the
+            // opcode of a byte store to ES:[DI]. Compile each supported operation;
+            // the store and all flag side effects remain guest-visible.
+            if let (
+                Opcode::Mov,
+                [Op::Mem {
+                    seg: Reg::CS,
+                    base: Reg::Absent,
+                    index: Reg::Absent,
+                    disp,
+                    width: 1,
+                }, Op::Reg(
+                    Reg::AH | Reg::AL | Reg::BH | Reg::BL | Reg::CH | Reg::CL | Reg::DH | Reg::DL,
+                )],
+            ) = (i.opcode, i.ops.as_slice())
+            {
+                let patch = base + *disp as u16 as usize;
+                let Some(pixel) = plan.code.get(&patch.wrapping_sub(1)) else {
+                    continue;
+                };
+                if pixel.at < base
+                    || !matches!(pixel.bytes.as_slice(), [0x26, 0x88 | 0x20 | 0x08 | 0x30, modrm] if modrm & 0xc7 == 0x05)
+                    || patch + 2 > span.end
+                {
+                    continue;
+                }
+                if image
+                    .relocs
+                    .range(pixel.at.saturating_sub(1)..patch + 2)
+                    .next()
+                    .is_some()
+                {
+                    return Err(format!(
+                        "relocation in driver pixel operation at {patch:#x}"
+                    ));
+                }
+                plan.seams.insert(at, original(image, i)?);
+                let mut body = String::from("switch (GetMemB(CS, ip-2)) {");
+                for (value, opcode) in [
+                    (0x88, Opcode::Mov),
+                    (0x20, Opcode::And),
+                    (8, Opcode::Or),
+                    (0x30, Opcode::Xor),
+                ] {
+                    let mut op = pixel.clone();
+                    op.opcode = opcode;
+                    op.bytes[1] = value;
+                    let code = lower::lower(&op).ok_or("unsupported pixel operation")?;
+                    write!(body, " case {value}: {code} break;").unwrap();
+                }
+                write!(
+                    body,
+                    " default: tpc_trap(\"unknown driver pixel operation\", {patch}); }}"
+                )
+                .unwrap();
+                plan.seams.insert(pixel.at, body);
+            }
         }
     }
     Ok(())
