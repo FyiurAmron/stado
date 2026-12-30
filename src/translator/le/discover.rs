@@ -15,6 +15,7 @@ pub(super) struct Walk {
     pub interrupts: BTreeMap<u8, usize>,
     pub table_sizes: BTreeMap<usize, u32>,
     pub callbacks: BTreeSet<usize>,
+    pub thunks: BTreeMap<usize, u32>,
 }
 
 fn operand(op: X86Operand) -> Result<Op, String> {

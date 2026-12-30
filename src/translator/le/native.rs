@@ -129,7 +129,12 @@ fn verify(
         {
             errors.push(format!("unproven DOS termination at {:#x}", i.at));
         }
-        if let Some(body) = plan.seams.get(&i.at).cloned().or_else(|| lower::lower(i)) {
+        if let Some(base) = walk.thunks.get(&i.at) {
+            bodies.insert(
+                i.at,
+                format!("pm_int_table({base:#x}u); pm_eip = pm_pop(4);"),
+            );
+        } else if let Some(body) = plan.seams.get(&i.at).cloned().or_else(|| lower::lower(i)) {
             bodies.insert(i.at, body);
         } else {
             let entry = unsupported.entry(i.opcode.to_string()).or_insert((0, i.at));
@@ -234,7 +239,7 @@ impl Image<'_> {
         self.reserve_low_memory()?;
         let mut walk = discover::walk(&self)?;
         indirect::expand(&self, &mut walk)?;
-        let literals = literals::analyze(&self, &mut walk.plan)?;
+        let literals = literals::analyze(&self, &mut walk.plan, &walk.thunks)?;
         let unresolved = |sites: &[u32]| {
             sites
                 .iter()
@@ -244,6 +249,7 @@ impl Image<'_> {
         write!(summary, "\nexpanded graph: {} instructions, {} resolved transfers, {} unresolved calls, {} unresolved jumps",
             walk.plan.code.len(), walk.plan.indirect.len(), unresolved(&walk.calls), unresolved(&walk.jumps)).unwrap();
         write!(summary, "\nmutable ADD operands: {literals}").unwrap();
+        write!(summary, "\ninterrupt table thunks: {}", walk.thunks.len()).unwrap();
         let bodies = verify(&self, &walk, &summary)?;
         let dir = exe.parent().ok_or("missing LE executable directory")?;
         let name = crate::linked::dos_name(exe)?;
@@ -265,7 +271,7 @@ impl Image<'_> {
             if i.opcode == Opcode::Call {
                 continuations.insert(i.at + i.bytes.len());
             }
-            let kind = if walk.plan.seams.contains_key(&i.at) {
+            let kind = if walk.plan.seams.contains_key(&i.at) || walk.thunks.contains_key(&i.at) {
                 "seam"
             } else {
                 "native"

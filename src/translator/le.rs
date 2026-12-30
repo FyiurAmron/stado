@@ -11,6 +11,7 @@ mod indirect;
 mod literals;
 mod lower;
 mod native;
+mod vectors;
 
 const HEADER_SIZE: usize = 0xc4;
 const PAGE_SIZE: usize = 4096;

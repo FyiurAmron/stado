@@ -33,11 +33,21 @@ fn reader(code: &Code, field: usize) -> Option<(usize, &'static str)> {
     Some((at, i386::register(reg)?))
 }
 
-pub(super) fn analyze(image: &Image, plan: &mut Plan) -> Result<usize, String> {
+pub(super) fn analyze(
+    image: &Image,
+    plan: &mut Plan,
+    thunks: &BTreeMap<usize, u32>,
+) -> Result<usize, String> {
     let mut fields = BTreeSet::new();
     let mut bodies = BTreeMap::new();
     let mut entries = plan.roots.clone();
     entries.extend(plan.code.values().flat_map(|i| i.targets.iter().copied()));
+    let overlaps_table = |at: usize, len: usize| {
+        thunks.values().any(|&base| {
+            let first = base as usize;
+            at < first + 3 * 256 && at + len > first
+        })
+    };
     for load in plan.code.values() {
         // Extender startup saves DS in a word embedded in the code object
         // for its handlers. Accept a relocated, statically addressed data
@@ -66,7 +76,8 @@ pub(super) fn analyze(image: &Image, plan: &mut Plan) -> Result<usize, String> {
                     == Some(&disp)
             {
                 let at = disp as usize;
-                if obj.size - (disp - obj.base) < 2
+                if overlaps_table(at, 2)
+                    || obj.size - (disp - obj.base) < 2
                     || plan
                         .code
                         .range(at.saturating_sub(14)..at + 2)
@@ -125,11 +136,12 @@ pub(super) fn analyze(image: &Image, plan: &mut Plan) -> Result<usize, String> {
         }
         let error = || format!("unsupported LE code write at {next:#x} to {field:#x}");
         let (at, dst) = reader(&plan.code, field as usize).ok_or_else(error)?;
-        if image
-            .pointers
-            .range(field.saturating_sub(3)..=field + 3)
-            .next()
-            .is_some()
+        if overlaps_table(field as usize, 4)
+            || image
+                .pointers
+                .range(field.saturating_sub(3)..=field + 3)
+                .next()
+                .is_some()
         {
             return Err(error());
         }

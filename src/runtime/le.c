@@ -283,6 +283,14 @@ static void dos_memory(uint16_t function)
     }
 }
 
+void pm_int_table(uint32_t base)
+{
+    uint32_t slot = pm_pop(4) - base;
+    if (slot >= 3 * 256 || slot % 3)
+        tpc_trap("unknown LE interrupt stub", slot + base);
+    pm_interrupt(slot / 3);
+}
+
 /* DPMI 0300h: simulate a real-mode interrupt using the 50-byte register
    frame at ES:EDI. Only the built-in, register-only mouse services are
    available. Never dispatch guest real-mode code or use its stack. */

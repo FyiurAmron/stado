@@ -23,6 +23,7 @@ extern uint32_t pm_eip;
 void pm_start(uint32_t stack);
 void pm_return(void);
 void pm_callback(void);
+void pm_int_table(uint32_t base);
 void pm_interrupt(unsigned n);
 void pm_dos(void);
 void pm_bios(uint8_t n);

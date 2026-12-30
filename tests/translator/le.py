@@ -40,6 +40,8 @@ start:
     je bad_call
     cmp al, 's'
     je bad_selector
+    cmp al, 'v'
+    je bad_vector
     cmp al, 'm'
     je bad_frame
     cmp byte ptr es:[0x80], 3
@@ -159,6 +161,10 @@ field = .-4
     cmp eax, 18
     jne failure
 
+    mov esi, 0x21
+    call service
+    test al, al
+    jz failure
     lea edi, [ebp + 192]
     mov eax, 0x0500
     int 0x31
@@ -234,6 +240,10 @@ bad_selector:
     mov ds, ax
     mov eax, [eax]
     jmp failure
+bad_vector:
+    mov esi, 256
+    call service
+    jmp failure
 bad_frame:
     mov eax, 0x0300
     mov ebx, 0x33
@@ -255,6 +265,18 @@ increment:
     inc eax
     pop ecx
     ret
+service:
+    lea esi, [esi + esi*2]
+    lea eax, [esi + vectors]
+    push eax
+    mov eax, 0x3000
+    ret
+vectors:
+    .set vector, 0
+    .rept 256
+    .byte 0xcd, vector, 0xc3
+    .set vector, vector + 1
+    .endr
 """
 
 
@@ -328,7 +350,7 @@ def main():
         addresses = {int(row["at"], 16) for row in rows}
         seams = sorted(row["mnemonic"] for row in rows if row["kind"] == "seam")
         if (len(rows) != len(addresses) or min(addresses) != BIAS + CODE
-                or seams != ["add", "mov"]):
+                or seams != ["add", "mov", "ret"]):
             raise SystemExit(f"unexpected LE manifest: {seams}")
         for row in rows:
             if row["mnemonic"] in ("jmp", "call") and not row["targets"]:
@@ -347,11 +369,12 @@ def main():
                 ("w", b"LE object access denied"),
                 ("c", b"unknown LE indirect destination"),
                 ("s", b"LE selector limit"),
+                ("v", b"unknown LE interrupt stub"),
                 ("m", b"LE selector limit")]:
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if proc.returncode != 125 or reason not in proc.stderr:
                 raise SystemExit(f"unsafe LE execution: {arg}: exit {proc.returncode}, {proc.stderr!r}")
-        print("LE runtime: refused invalid memory, callback and return addresses")
+        print("LE runtime: refused invalid memory, callback, vector and return addresses")
 
         target = Path(os.environ.get("CARGO_TARGET_DIR") or "build/cargo")
         stado = ROOT / target / "debug/stado"
@@ -365,6 +388,7 @@ def main():
                 ("mov $0x4c00, %eax; int $0x31", b"unproven DOS termination"),
                 (PROGRAM.replace("and eax, 1", "je dispatch"), b"unresolved indirect jmp"),
                 (PROGRAM.replace("offset field", "offset field - 1"), b"unsupported LE code write"),
+                (PROGRAM.replace(".rept 256", ".rept 255"), b"invalid LE interrupt table"),
                 (PROGRAM.replace("call dword ptr [esp]", "call ecx"), b"unresolved indirect call"),
                 ("int $0xfe; mov $0x4c00, %eax; int $0x21", b"unsupported int")]:
             exe.write_bytes(assemble(work, source + "\n"))

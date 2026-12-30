@@ -1,6 +1,6 @@
 //! Recover guarded switch tables and relocated callback destinations.
 //! Revisit earlier decisions after discovering new paths into the graph.
-use super::{discover, Image, BIG, EXECUTE, WRITE};
+use super::{discover, vectors, Image, BIG, EXECUTE, WRITE};
 use crate::{Code, Insn, Op, Opcode, Reg, Size};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -542,6 +542,7 @@ pub(super) fn expand(image: &Image, walk: &mut discover::Walk) -> Result<(), Str
         let mut resolved = BTreeMap::new();
         walk.table_sizes.clear();
         walk.callbacks = callbacks(image, &plan.code);
+        walk.thunks = vectors::thunks(image, &plan.code, &entries)?;
         let stores = plan
             .code
             .values()
