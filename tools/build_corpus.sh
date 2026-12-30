@@ -61,13 +61,27 @@ for dir in "${items[@]}"; do
     default=mini
     if [[ $kind == ext ]]; then default=sdl3; fi
     programs=("$dir"/*.exe)
+    if [[ $name == CIV ]]; then
+        programs=("$dir/CIV.EXE")
+        if ! python3 -B "$here/tests/corpus/civ.py" --check-files "$dir"; then
+            failed+=("$name")
+            continue
+        fi
+    fi
     if ((!${#programs[@]})); then
         echo "No DOS executable in $dir" >&2
         failed+=("$name")
         continue
     fi
     mkdir -p "$out"
-    if [[ $kind == ext ]]; then
+    if [[ $name == CIV ]]; then
+        drivers=("$dir"/{MISC.EXE,MGRAPHIC.EXE,NSOUND.CVL})
+        for driver in "$dir"/{EGRAPHIC.EXE,ISOUND.CVL,ASOUND.CVL,RSOUND.CVL}; do
+            if [[ -f $driver ]]; then drivers+=("$driver"); fi
+        done
+        cp --update=none -t "$out" -- "$dir"/{CIV.EXE,FONTS.CV} "${drivers[@]}" \
+            "$dir"/*.{PAL,PIC,TXT}
+    elif [[ $kind == ext ]]; then
         # Keep existing files: they can be saved games or settings.
         find "$dir" -mindepth 1 -maxdepth 1 ! -iname '*.exe' \
             -exec cp -r --update=none -t "$out" {} +
@@ -79,6 +93,10 @@ for dir in "${items[@]}"; do
         base=$(basename "$program")
         base=${base%.*}
         options=(--target "$target" --backend "${backend:-$default}")
+        if [[ $name == CIV ]]; then
+            options+=(--driver "$dir/MISC.EXE" --driver "$dir/MGRAPHIC.EXE" --driver "$dir/NSOUND.CVL")
+            if [[ $target == windows ]]; then base=CIV-native; fi
+        fi
         # PIZZA replaces itself with GAME.
         if [[ $name/$base == SKUNNY/PIZZA ]]; then options+=(--join "$dir/GAME.EXE"); fi
         "$here/tools/build.sh" "${options[@]}" "$program" "$out/$base$suffix" || failed+=("$name/$base")

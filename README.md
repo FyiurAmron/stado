@@ -8,7 +8,8 @@ It recompiles 16-bit real-mode DOS MZ and 32-bit DOS/4GW executables into native
 x86-64 binaries for Linux and Windows by generating C that strictly matches
 the disassembled input binary with a cut on the OS integration seam, and then
 links a runtime for DOS and BIOS services on that seam. The final binary then
-runs natively without the original EXE, without any DOS emulator etc.
+runs natively without a DOS emulator. Programs that check for the original
+EXE at startup, such as Civilization, still need that file.
 
 The main goal of `stado` is being a fast (Rust and C), performance-focused
 (support for features added only as-needed) static recompiler for hot-path
