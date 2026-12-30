@@ -3,9 +3,8 @@ use std::collections::BTreeSet;
 
 const HEADER_LEN: usize = 28;
 
-/// Keep the declared load module unmodified for discovery. Each relocation
-/// marks the first byte of a word to rebase before emission.
-pub fn parse(data: &[u8]) -> Result<Image, String> {
+/// The declared end also locates the BW header in a bound DOS/4GW program.
+pub(super) fn module_range(data: &[u8]) -> Result<std::ops::Range<usize>, String> {
     if data.len() < HEADER_LEN || &data[..2] != b"MZ" {
         return Err("missing or truncated MZ header".into());
     }
@@ -20,7 +19,16 @@ pub fn parse(data: &[u8]) -> Result<Image, String> {
     if header < HEADER_LEN || header >= end || end > data.len() {
         return Err("invalid MZ header size or truncated load module".into());
     }
-    let code = &data[header..end];
+    Ok(header..end)
+}
+
+/// Keep the declared load module unmodified for discovery. Each relocation
+/// marks the first byte of a word to rebase before emission.
+pub fn parse(data: &[u8]) -> Result<Image, String> {
+    let module = module_range(data)?;
+    let header = module.start;
+    let code = &data[module];
+    let word = |at: usize| u16::from_le_bytes([data[at], data[at + 1]]);
     let cs = word(22);
     let ip = word(20);
     if usize::from(cs) * 16 + usize::from(ip) >= code.len() {

@@ -129,6 +129,7 @@ pub fn read(op: &Op) -> Option<String> {
             let (suffix, args) = memory(op)?;
             Some(format!("GetMem{suffix}({args})"))
         }
+        Op::Mem32 { .. } => None,
     }
 }
 
@@ -145,6 +146,7 @@ pub fn write(op: &Op, value: &str) -> Option<String> {
             let bits = width(op)? * 8;
             Some(format!("SetMem{suffix}({args}, (uint{bits}_t)({value}));"))
         }
+        Op::Mem32 { .. } => None,
     }
 }
 

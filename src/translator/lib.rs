@@ -16,6 +16,7 @@ mod fpu;
 mod i386;
 mod image;
 pub mod indirect;
+mod le;
 mod linked;
 pub mod lower;
 pub mod model;
@@ -37,15 +38,36 @@ pub use x86::{Opcode, Prefixes, Reg, Repeat, Size};
 /// Keep instruction discovery in the original address space. The native
 /// process receives only the relocated bytes for guest data accesses.
 pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
-    generate_one(exe, out, "").map(|_| ())
+    let (exe, data) = read_exe(exe)?;
+    if let Some(image) = le::load(&data)? {
+        return Err(image.unsupported()?);
+    }
+    generate_mz(&exe, &data, out, "").map(|_| ())
 }
 
-fn generate_one(exe: &Path, out: &Path, prefix: &str) -> Result<linked::Metadata, String> {
+fn read_exe(exe: &Path) -> Result<(std::path::PathBuf, Vec<u8>), String> {
     let exe = exe
         .canonicalize()
         .map_err(|e| format!("{}: {e}", exe.display()))?;
     let data = fs::read(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    let image = crate::mz::parse(&data)?;
+    Ok((exe, data))
+}
+
+fn generate_one(exe: &Path, out: &Path, prefix: &str) -> Result<linked::Metadata, String> {
+    let (exe, data) = read_exe(exe)?;
+    if le::load(&data)?.is_some() {
+        return Err("--join does not support protected-mode LE images".into());
+    }
+    generate_mz(&exe, &data, out, prefix)
+}
+
+fn generate_mz(
+    exe: &Path,
+    data: &[u8],
+    out: &Path,
+    prefix: &str,
+) -> Result<linked::Metadata, String> {
+    let image = crate::mz::parse(data)?;
     let loaded = reloc::relocate(&image)?;
     let mut plan = discover::discover(&image)?;
     seam::analyze(&image, &mut plan)?;

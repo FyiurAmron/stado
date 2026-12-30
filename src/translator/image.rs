@@ -10,7 +10,8 @@ pub struct Image {
     pub relocs: BTreeSet<usize>,
 }
 
-/// `at` and `targets` are linear byte offsets within `Image::code`.
+/// `at` and `targets` are offsets within `Image::code` for MZ images,
+/// or flat linear addresses for LE images.
 #[derive(Clone, Debug)]
 pub struct Insn {
     pub at: usize,
@@ -34,6 +35,16 @@ pub enum Op {
         base: Reg,
         index: Reg,
         disp: i64,
+        width: u8,
+    },
+    /// Protected-mode address with a scaled index. Segment registers hold
+    /// selectors, and the offset wraps at 32 bits.
+    Mem32 {
+        seg: Reg,
+        base: Reg,
+        index: Reg,
+        scale: u8,
+        disp: u32,
         width: u8,
     },
 }

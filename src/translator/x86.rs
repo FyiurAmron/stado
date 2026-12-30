@@ -282,8 +282,24 @@ pub struct Prefixes {
 }
 
 pub(crate) fn decode(id: InsnId, bytes: &[u8]) -> Option<(Opcode, Prefixes, &[u8])> {
+    decode_mode(id, bytes, Size::Word)
+}
+
+pub(crate) fn decode_mode(
+    id: InsnId,
+    bytes: &[u8],
+    default: Size,
+) -> Option<(Opcode, Prefixes, &[u8])> {
     use Opcode::*;
-    let mut p = Prefixes::default();
+    let mut p = Prefixes {
+        operand: default,
+        address: default,
+        ..Default::default()
+    };
+    let other = match default {
+        Size::Word => Size::Dword,
+        Size::Dword => Size::Word,
+    };
     let mut body = bytes;
     while let [first, rest @ ..] = body {
         match first {
@@ -293,8 +309,8 @@ pub(crate) fn decode(id: InsnId, bytes: &[u8]) -> Option<(Opcode, Prefixes, &[u8
             0x3e => p.segment = Reg::DS,
             0x64 => p.segment = Reg::FS,
             0x65 => p.segment = Reg::GS,
-            0x66 => p.operand = Size::Dword,
-            0x67 => p.address = Size::Dword,
+            0x66 => p.operand = other,
+            0x67 => p.address = other,
             0xf0 => p.lock = true,
             0xf2 => p.repeat = Repeat::Repne,
             0xf3 => p.repeat = Repeat::Rep,
