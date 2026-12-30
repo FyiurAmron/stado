@@ -131,12 +131,17 @@ static int interrupted;
 static int key_wait(uint8_t n)
 {
     while (irq_image && bios_key(1) == EOF) {
+#ifdef STADO_LE
+        (void)n;
+        pm_idle();
+#else
         sregs[CS] = 0;
         ip = AGAIN + n;
         IF = 1;
         interrupted = service_irq();
         if (interrupted)
             return 0;
+#endif
         if (!wait_irq())
             break;
     }
@@ -261,6 +266,9 @@ static void dos_service(void)
 void pm_dos(void)
 {
     switch (wregs[AX] >> 8) {
+    case 0x25: case 0x35:
+        pm_vector(wregs[AX] >> 8);
+        return;
     case 0xff: /* unsupported extender query: DOS invalid function */
         wregs[AX] = 1;
         CF = 1;
@@ -437,7 +445,8 @@ void pm_bios(uint8_t n)
     if (n == 0x33 && wregs[AX] == 0x53c1)
         return; /* No Logitech SWIFT extension: leave the inquiry unclaimed. */
     uint8_t ah = wregs[AX] >> 8;
-    if ((n == 0x10 && (ah <= 0x0f || ah == 0x1a)) || n == 0x1a ||
+    if (n == 8 || n == 9 || n == 0x1c ||
+        (n == 0x10 && (ah <= 0x0f || ah == 0x1a)) || n == 0x1a ||
         (n == 0x33 && (wregs[AX] <= 0x08 || wregs[AX] == 0x0b ||
                        wregs[AX] == 0x21 || wregs[AX] == 0x24)))
         native_service(n);

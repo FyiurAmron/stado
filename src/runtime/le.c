@@ -7,6 +7,10 @@
 enum { CODE_SEL = 8, DATA_SEL = 16, PSP_SEL = 24, ENV_SEL = 32, BIOS_SEL = 40 };
 static uint32_t env_base;
 uint32_t pm_eip;
+static struct {
+    uint32_t offset;
+    pm_block handler;
+} vectors[256];
 static struct descriptor {
     uint32_t base, size;
 } conventional[8192];
@@ -281,6 +285,94 @@ static void dos_memory(uint16_t function)
         wregs[AX] = ax;
         desc->size = 0;
     }
+}
+
+void pm_vector(uint8_t ah)
+{
+    uint8_t n = wregs[AX];
+    if (ah == 0x35) {
+        sregs[ES] = vectors[n].handler ? CODE_SEL : BIOS_SEL;
+        set32(BX, vectors[n].handler ? vectors[n].offset : n);
+    } else if (sregs[DS] == BIOS_SEL && reg32(DX) == n) {
+        vectors[n].handler = NULL;
+    } else if (sregs[DS] == CODE_SEL && reg32(DX)) {
+        vectors[n].handler = pm_handler(reg32(DX));
+        vectors[n].offset = reg32(DX);
+    } else {
+        tpc_trap("unsupported LE vector address", reg32(DX));
+    }
+}
+
+int pm_hooked(uint8_t n)
+{
+    return vectors[n].handler != NULL;
+}
+
+/* Preserve the native continuation separately from the guest IRETD frame.
+   The guest never supplies a native function pointer. Defer nested IRQs. */
+static pm_block interrupted, pending;
+static uint32_t interrupted_eip, interrupted_esp;
+
+pm_block pm_poll(uint32_t at, pm_block resume)
+{
+    if (interrupted) {
+        irq_budget = 256;
+        return NULL;
+    }
+    pm_eip = at;
+    if (!service_irq())
+        return NULL;
+    interrupted = resume;
+    interrupted_eip = at;
+    interrupted_esp = reg32(SP);
+    return pending;
+}
+
+void pm_deliver(uint8_t n)
+{
+    pm_push(CompressFlags(), 4);
+    pm_push(sregs[CS], 4);
+    pm_push(pm_eip, 4);
+    IF = TF = 0;
+    pm_eip = vectors[n].offset;
+    pending = vectors[n].handler;
+}
+
+pm_block pm_iret(void)
+{
+    pm_block resume = interrupted;
+    if (!resume || reg32(SP) != interrupted_esp)
+        tpc_trap("unexpected LE interrupt stack", reg32(SP));
+    uint32_t addr = pm_pop(4);
+    if (addr != interrupted_eip || (uint16_t)pm_pop(4) != CODE_SEL)
+        tpc_trap("unexpected LE interrupt return", addr);
+    ExpandFlags(pm_pop(4));
+    interrupted = NULL;
+    return resume;
+}
+
+static void idle_return(void) {}
+
+/* Run a handler that is due while a DOS service waits. Its IRETD ends the
+   chain of tail calls in idle_return(). */
+void pm_idle(void)
+{
+    int enabled = IF;
+    IF = 1;
+    pm_block handler = pm_poll(pm_eip, idle_return);
+    if (handler)
+        handler();
+    IF = enabled;
+}
+
+void pm_chain(unsigned seg, uint32_t at)
+{
+    pm_pointer(seg, at, 6, 0);
+    uint32_t vector = pm_read(seg, at, 4);
+    if (pm_read(seg, at + 4, 2) != BIOS_SEL || (vector != 8 && vector != 9 && vector != 0x1c))
+        tpc_trap("unknown LE chained vector", vector);
+    pm_bios(vector);
+    ExpandFlags(pm_pop(4));
 }
 
 void pm_int_table(uint32_t base)

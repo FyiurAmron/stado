@@ -4,6 +4,15 @@
 #include "devices.h"
 #include "host.h"
 #include "vga.h"
+#ifdef STADO_LE
+#include "le.h"
+static uint8_t slave_mask = 0xff;
+#define HOOKED(n) pm_hooked(n)
+#define DELIVER(n) pm_deliver(n)
+#else
+#define HOOKED(n) GetMemAbsW(4 * (n) + 2)
+#define DELIVER(n) dos_interrupt(n)
+#endif
 
 static uint8_t pic_mask, scan;
 static uint16_t pit_latch, timer;
@@ -36,9 +45,9 @@ int service_irq(void)
     handling = 0;
     uint64_t ns = clock_ns();
     /* The default INT 8 only counts ticks, done below, and calls INT 1Ch. */
-    int vector = GetMemAbsW(4 * 8 + 2) ? 8 : GetMemAbsW(4 * 0x1c + 2) ? 0x1c : 0;
+    int vector = HOOKED(8) ? 8 : HOOKED(0x1c) ? 0x1c : 0;
     speaker_advance(vector && tick < ns ? tick : ns);
-    if (!GetMemAbsW(38)) {
+    if (!HOOKED(9)) {
         scans = 0;
     } else if (ns >= keyboard && !(pic_mask & 2)) {
         keyboard = ns + 1000000;
@@ -48,7 +57,7 @@ int service_irq(void)
         scans = key >= 0;
         if (key > 0) {
             scan = key;
-            dos_interrupt(9);
+            DELIVER(9);
             return 1;
         }
     }
@@ -59,8 +68,8 @@ int service_irq(void)
         clock = ns + 5000000;
         bios_refresh_ticks();
     }
-    if (!(pic_mask & 0x80) && GetMemAbsW(4 * 15 + 2) && sound_irq()) {
-        dos_interrupt(15); /* master PIC IRQ7 */
+    if (!(pic_mask & 0x80) && HOOKED(15) && sound_irq()) {
+        DELIVER(15); /* master PIC IRQ7 */
         return 1;
     }
     if (vector && ns >= tick && !(pic_mask & 1)) {
@@ -74,7 +83,7 @@ int service_irq(void)
             handling = ns;
             tick = ns + period;
         }
-        dos_interrupt(vector);
+        DELIVER(vector);
         return 1;
     }
     return 0;
@@ -91,7 +100,7 @@ int wait_irq(void)
    chaining. Reading backend_key() as well would steal keys from it. */
 int keyboard_hooked(void)
 {
-    return scans && GetMemAbsW(38);
+    return scans && HOOKED(9);
 }
 
 static uint16_t pit_count(void)
@@ -125,6 +134,10 @@ uint8_t port_in(uint16_t port)
     switch (port) {
     case 0x20: return 0; /* no request waits, no service is marked */
     case 0x21: return pic_mask;
+#ifdef STADO_LE
+    case 0xa0: return 0;
+    case 0xa1: return slave_mask;
+#endif
     case 0x60: return scan;
     case 0x40: {
         uint16_t count = latched ? pit_latch : pit_count();
@@ -151,6 +164,10 @@ void port_out(uint16_t port, uint8_t value)
     switch (port) {
     case 0x20: case 0xf0: case 0xf1: return; /* EOI, coprocessor reset */
     case 0x21: pic_mask = value; return;
+#ifdef STADO_LE
+    case 0xa0: return;
+    case 0xa1: slave_mask = value; return;
+#endif
     case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
         device_write(port, value);
         return;

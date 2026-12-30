@@ -15,7 +15,9 @@ pub(super) struct Walk {
     pub interrupts: BTreeMap<u8, usize>,
     pub table_sizes: BTreeMap<usize, u32>,
     pub callbacks: BTreeSet<usize>,
+    pub handlers: BTreeSet<usize>,
     pub thunks: BTreeMap<usize, u32>,
+    pub chains: BTreeMap<usize, String>,
 }
 
 fn operand(op: X86Operand) -> Result<Op, String> {
@@ -73,6 +75,34 @@ pub(super) fn decoder() -> Result<Capstone, String> {
         .detail(true)
         .build()
         .map_err(|e| e.to_string())
+}
+
+// An interrupt entry saves the general registers and all four data segments.
+// Check the registers, including uniqueness, independently of the save order.
+pub(super) fn handler(cs: &Capstone, bytes: &[u8]) -> bool {
+    let Ok(insns) = cs.disasm_count(bytes, 0, 5) else {
+        return false;
+    };
+    let Some((first, rest)) = insns.split_first() else {
+        return false;
+    };
+    if X86Insn::from(first.id().0) != X86Insn::X86_INS_PUSHAL || rest.len() != 4 {
+        return false;
+    }
+    let mut needed = BTreeSet::from([Reg::DS, Reg::ES, Reg::FS, Reg::GS]);
+    rest.iter().all(|i| {
+        if X86Insn::from(i.id().0) != X86Insn::X86_INS_PUSH {
+            return false;
+        }
+        let Ok(detail) = cs.insn_detail(i) else {
+            return false;
+        };
+        let arch = detail.arch_detail();
+        let Some(op) = arch.x86().and_then(|x| x.operands().next()) else {
+            return false;
+        };
+        matches!(op.op_type, X86OperandType::Reg(r) if needed.remove(&r.into()))
+    })
 }
 
 pub(super) fn follow(image: &Image, walk: &mut Walk, mut pending: Vec<u32>) -> Result<(), String> {

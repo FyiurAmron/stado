@@ -90,6 +90,16 @@ fn sample() -> Vec<u8> {
 }
 
 #[test]
+fn handler_requires_four_distinct_data_segments() {
+    let decoder = discover::decoder().unwrap();
+    let mut entry = [0x60, 0x0f, 0xa8, 0x06, 0x1e, 0x0f, 0xa0];
+    assert!(discover::handler(&decoder, &entry));
+    assert!(!discover::handler(&decoder, &entry[..6]));
+    entry[4] = entry[3];
+    assert!(!discover::handler(&decoder, &entry));
+}
+
+#[test]
 fn maps_pages_and_relocates_by_width_at_preferred_bases() {
     let data = sample();
     for (source, header) in [(&data[..], LE), (&data[INNER..], LE - INNER)] {

@@ -38,6 +38,8 @@ start:
     je bad_write
     cmp al, 'c'
     je bad_call
+    cmp al, 'i'
+    je bad_handler
     cmp al, 's'
     je bad_selector
     cmp al, 'v'
@@ -215,6 +217,33 @@ field = .-4
     int 0x31
     jc failure
 
+    mov eax, 0x3508
+    int 0x21
+    mov [ebp + 48], ebx
+    mov [ebp + 52], es
+    push ds
+    push cs
+    pop ds
+    mov edx, offset tick
+    mov eax, 0x2508
+    int 0x21
+    pop ds
+    sti
+    cmp byte ptr [ebp + 72], 'k'
+    jne waiting
+    mov eax, 0x0700
+    int 0x21
+    cmp al, 'k'
+    jne failure
+waiting:
+    cmp dword ptr [ebp + 64], 0
+    je waiting
+    push ds
+    lds edx, [ebp + 48]
+    mov eax, 0x2508
+    int 0x21
+    pop ds
+
     lea edx, [ebp + 0x20000]
     mov ecx, 3
     mov ebx, 1
@@ -234,6 +263,13 @@ bad_write:
 bad_call:
     push 0x111
     call dword ptr [esp]
+    jmp failure
+bad_handler:
+    push cs
+    pop ds
+    mov edx, {BIAS + CODE}
+    mov eax, 0x2508
+    int 0x21
     jmp failure
 bad_selector:
     xor eax, eax
@@ -265,6 +301,30 @@ increment:
     inc eax
     pop ecx
     ret
+tick:
+    pushad
+    push fs
+    push ds
+    push gs
+    push es
+    inc dword ptr [ebp + 64]
+    cmp dword ptr [ebp + 64], 2
+    jne chain
+    mov word ptr [0x41e], 'k' # BIOS key buffer
+    mov word ptr [0x41c], 0x20
+chain:
+    pushfd
+    call fword ptr [ebp + 48]
+    pop es
+    pop gs
+    pop ds
+    pop fs
+    popad
+    cmp byte ptr [ebp + 72], 'z'
+    jne resume
+    mov dword ptr [esp], 0x111
+resume:
+    iretd
 service:
     lea esi, [esi + esi*2]
     lea eax, [esi + vectors]
@@ -350,7 +410,7 @@ def main():
         addresses = {int(row["at"], 16) for row in rows}
         seams = sorted(row["mnemonic"] for row in rows if row["kind"] == "seam")
         if (len(rows) != len(addresses) or min(addresses) != BIAS + CODE
-                or seams != ["add", "mov", "ret"]):
+                or seams != ["add", "lcall", "mov", "ret"]):
             raise SystemExit(f"unexpected LE manifest: {seams}")
         for row in rows:
             if row["mnemonic"] in ("jmp", "call") and not row["targets"]:
@@ -359,18 +419,25 @@ def main():
                 raise SystemExit(f"open control flow: {row}")
         payload = struct.pack("<3I", 12, 14, 16).ljust(65536, b".") + b"OK\n"
         (work / "INPUT.BIN").write_bytes(payload)
-        for arg, status, output in [("abc", 7, b"OK\n"), ("x", 1, b"")]:
-            proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
+        # The pipe stays open and empty. With "kkk", the timer handler types the key.
+        idle, held = os.pipe()
+        for arg, status, output in [("abc", 7, b"OK\n"), ("kkk", 7, b"OK\n"), ("x", 1, b"")]:
+            proc = subprocess.run([runner, arg], cwd=work, stdin=idle, capture_output=True,
+                                  timeout=10)
             if (proc.returncode, proc.stdout) != (status, output):
                 raise SystemExit(f"{arg}: exit {proc.returncode}, {proc.stdout!r}, {proc.stderr!r}")
-        print(f"LE native {args.backend}: selectors, file I/O, DPMI, switch and callback OK")
+        os.close(idle)
+        os.close(held)
+        print(f"LE native {args.backend}: selectors, file I/O, DPMI, switch, callback and timer IRQ OK")
         for arg, reason in [
                 ("r", b"unknown LE return"),
                 ("w", b"LE object access denied"),
                 ("c", b"unknown LE indirect destination"),
+                ("i", b"unknown LE interrupt handler"),
                 ("s", b"LE selector limit"),
                 ("v", b"unknown LE interrupt stub"),
-                ("m", b"LE selector limit")]:
+                ("m", b"LE selector limit"),
+                ("zzz", b"unexpected LE interrupt return")]:
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if proc.returncode != 125 or reason not in proc.stderr:
                 raise SystemExit(f"unsafe LE execution: {arg}: exit {proc.returncode}, {proc.stderr!r}")

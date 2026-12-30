@@ -323,8 +323,13 @@ fn targets(image: &Image, guard: &Guard, i: &Insn) -> Option<(BTreeSet<usize>, u
 // As with real-mode far pointers, the compiler may copy pointers through
 // arrays, object fields and parameters. Recover the address-taken functions
 // from full-width relocations. Verify these roots just like direct callees.
-fn callbacks(image: &Image, code: &Code) -> BTreeSet<usize> {
+fn callbacks(
+    image: &Image,
+    code: &Code,
+    decoder: &capstone::Capstone,
+) -> (BTreeSet<usize>, BTreeSet<usize>) {
     let mut entries = BTreeSet::new();
+    let mut handlers = BTreeSet::new();
     for (&source, &dest) in &image.pointers {
         let Some(obj) = image.object_at(dest) else {
             continue;
@@ -362,9 +367,11 @@ fn callbacks(image: &Image, code: &Code) -> BTreeSet<usize> {
         }
         // Code objects can also contain jump tables and constants. For
         // immediate operands look for a function entry or a local callback.
-        let mut bytes = [0; 1];
-        image.read(obj, (dest - obj.base) as usize, &mut bytes);
-        if data
+        let mut bytes = [0; 7];
+        let len = image.read(obj, (dest - obj.base) as usize, &mut bytes);
+        if bytes[0] == 0x60 && discover::handler(decoder, &bytes[..len]) {
+            handlers.insert(at);
+        } else if data
             || local
             || code.contains_key(&at)
             || matches!(bytes[0], 0x50..=0x57 | 0x60 | 0xc3 | 0xe8)
@@ -376,7 +383,7 @@ fn callbacks(image: &Image, code: &Code) -> BTreeSet<usize> {
             entries.insert(at);
         }
     }
-    entries
+    (entries, handlers)
 }
 
 // Find relocated callbacks passed in a register at direct call sites.
@@ -531,6 +538,7 @@ fn callback_call(
 }
 
 pub(super) fn expand(image: &Image, walk: &mut discover::Walk) -> Result<(), String> {
+    let decoder = discover::decoder()?;
     loop {
         let plan = &walk.plan;
         let mut entries = plan.roots.clone();
@@ -541,7 +549,8 @@ pub(super) fn expand(image: &Image, walk: &mut discover::Walk) -> Result<(), Str
         };
         let mut resolved = BTreeMap::new();
         walk.table_sizes.clear();
-        walk.callbacks = callbacks(image, &plan.code);
+        walk.chains.clear();
+        (walk.callbacks, walk.handlers) = callbacks(image, &plan.code, &decoder);
         walk.thunks = vectors::thunks(image, &plan.code, &entries)?;
         let stores = plan
             .code
@@ -553,6 +562,10 @@ pub(super) fn expand(image: &Image, walk: &mut discover::Walk) -> Result<(), Str
         for &pc in walk.calls.iter().chain(&walk.jumps) {
             let at = pc as usize;
             let i = &plan.code[&at];
+            if let Some(body) = vectors::chain(i, guard.before(at)) {
+                walk.chains.insert(at, body);
+                continue;
+            }
             if let Some((destinations, size)) = targets(image, &guard, i)
                 .or_else(|| callback_call(image, walk, &guard, i, &stores, &params).map(|d| (d, 0)))
             {
@@ -567,6 +580,7 @@ pub(super) fn expand(image: &Image, walk: &mut discover::Walk) -> Result<(), Str
                 resolved.insert(at, destinations);
             }
         }
+        pending.extend(walk.handlers.difference(&plan.roots).map(|&at| at as u32));
         // Re-evaluate the guards after every new edge: a newly reachable
         // branch could enter after the check.
         walk.plan.indirect = resolved;

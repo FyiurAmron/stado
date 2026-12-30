@@ -96,7 +96,9 @@ fn verify(
         errors.push("insufficient space for DOS/4GW startup frame".into());
     }
     let has_call = plan.code.values().any(|i| i.opcode == Opcode::Call);
-    if plan.roots.iter().any(|at| !plan.code.contains_key(at)) {
+    if plan.roots.iter().any(|at| !plan.code.contains_key(at))
+        || walk.handlers.iter().any(|at| !plan.roots.contains(at))
+    {
         return Err("unmapped LE root".into());
     }
     for i in plan.code.values() {
@@ -110,7 +112,9 @@ fn verify(
             return Err(format!("open LE control flow at {:#x}", i.at));
         }
         if i.targets.is_empty() && (i.opcode.is_call() || i.opcode.is_jump()) {
-            if let Some(destinations) = plan.indirect.get(&i.at) {
+            if let Some(body) = walk.chains.get(&i.at) {
+                bodies.insert(i.at, body.clone());
+            } else if let Some(destinations) = plan.indirect.get(&i.at) {
                 if !destinations.is_subset(&plan.roots) {
                     return Err(format!("open LE callback at {:#x}", i.at));
                 }
@@ -133,6 +137,11 @@ fn verify(
             bodies.insert(
                 i.at,
                 format!("pm_int_table({base:#x}u); pm_eip = pm_pop(4);"),
+            );
+        } else if i.opcode == Opcode::Iret && i.bytes == [0xcf] && !walk.handlers.is_empty() {
+            bodies.insert(
+                i.at,
+                "pm_block resume = pm_iret(); __attribute__((musttail)) return resume();".into(),
             );
         } else if let Some(body) = plan.seams.get(&i.at).cloned().or_else(|| lower::lower(i)) {
             bodies.insert(i.at, body);
@@ -168,8 +177,12 @@ fn block(
     insns: &[&Insn],
     starts: &BTreeSet<usize>,
     bodies: &BTreeMap<usize, String>,
+    irq: bool,
 ) {
     writeln!(out, "\nvoid b_{:x}(void)\n{{", insns[0].at).unwrap();
+    if irq {
+        writeln!(out, "    if (IF && !--irq_budget) {{\n        pm_block handler = pm_poll({0}u, b_{0:x});\n        if (handler) {{ __attribute__((musttail)) return handler(); }}\n    }}", insns[0].at).unwrap();
+    }
     for i in insns {
         writeln!(out, "    pm_eip = {:#x}u; {{ {} }}", i.at, bodies[&i.at]).unwrap();
     }
@@ -182,7 +195,9 @@ fn block(
         emit::jump(out, starts, next);
     } else if let [dest] = last.targets[..] {
         emit::jump(out, starts, dest);
-    } else if last.opcode.is_call() || last.opcode.is_jump() {
+    } else if last.opcode == Opcode::Lcall {
+        emit::jump(out, starts, next);
+    } else if last.opcode.is_call() || last.opcode.is_jump() || last.opcode == Opcode::Iret {
         // The per-site switch emitted by transfer() has no fallthrough.
     } else if last.fallthrough {
         emit::jump(out, starts, next);
@@ -243,13 +258,22 @@ impl Image<'_> {
         let unresolved = |sites: &[u32]| {
             sites
                 .iter()
-                .filter(|&&pc| !walk.plan.indirect.contains_key(&(pc as usize)))
+                .filter(|&&pc| {
+                    !walk.plan.indirect.contains_key(&(pc as usize))
+                        && !walk.chains.contains_key(&(pc as usize))
+                })
                 .count()
         };
         write!(summary, "\nexpanded graph: {} instructions, {} resolved transfers, {} unresolved calls, {} unresolved jumps",
-            walk.plan.code.len(), walk.plan.indirect.len(), unresolved(&walk.calls), unresolved(&walk.jumps)).unwrap();
+            walk.plan.code.len(), walk.plan.indirect.len() + walk.chains.len(), unresolved(&walk.calls), unresolved(&walk.jumps)).unwrap();
         write!(summary, "\nmutable ADD operands: {literals}").unwrap();
-        write!(summary, "\ninterrupt table thunks: {}", walk.thunks.len()).unwrap();
+        write!(
+            summary,
+            "\ninterrupt handlers: {}, interrupt table thunks: {}",
+            walk.handlers.len(),
+            walk.thunks.len()
+        )
+        .unwrap();
         let bodies = verify(&self, &walk, &summary)?;
         let dir = exe.parent().ok_or("missing LE executable directory")?;
         let name = crate::linked::dos_name(exe)?;
@@ -271,7 +295,10 @@ impl Image<'_> {
             if i.opcode == Opcode::Call {
                 continuations.insert(i.at + i.bytes.len());
             }
-            let kind = if walk.plan.seams.contains_key(&i.at) || walk.thunks.contains_key(&i.at) {
+            let kind = if walk.plan.seams.contains_key(&i.at)
+                || walk.chains.contains_key(&i.at)
+                || walk.thunks.contains_key(&i.at)
+            {
                 "seam"
             } else {
                 "native"
@@ -310,10 +337,21 @@ impl Image<'_> {
             )
             .unwrap();
         }
+        dispatch.push_str("\npm_block pm_handler(uint32_t at)\n{\n    switch (at) {\n");
+        for &at in &walk.handlers {
+            writeln!(
+                dispatch,
+                "    case {at}u: {{ extern void b_{at:x}(void); return b_{at:x}; }}"
+            )
+            .unwrap();
+        }
+        dispatch
+            .push_str("    default: tpc_trap(\"unknown LE interrupt handler\", at);\n    }\n}\n\n");
         // DOS/4GW enters with a reserved 32-byte frame below the declared top.
         writeln!(
             dispatch,
-            "void tpc_run(void)\n{{\n    pm_start({:#x}u);",
+            "void tpc_run(void)\n{{\n    irq_image = {};\n    pm_start({:#x}u);",
+            u8::from(!walk.handlers.is_empty()),
             self.stack.linear - 32
         )
         .unwrap();
@@ -327,7 +365,7 @@ impl Image<'_> {
         for (n, chunk) in emit::chunks(&runs).enumerate() {
             let mut text = HEADER.to_owned();
             for run in chunk {
-                block(&mut text, run, &starts, &bodies);
+                block(&mut text, run, &starts, &bodies, !walk.handlers.is_empty());
             }
             write(&format!("blocks_{n:04}.c"), text)?;
         }

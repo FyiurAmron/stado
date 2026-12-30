@@ -109,3 +109,25 @@ pub(super) fn thunks(
         })
         .collect()
 }
+
+/// A saved interrupt vector is a 16:32 far pointer. Only accept the
+/// PUSHFD; CALL FAR [mem] chaining convention, with a checked native vector.
+pub(super) fn chain(i: &Insn, prev: Option<&Insn>) -> Option<String> {
+    let [op @ Op::Mem32 { seg, .. }] = i.ops.as_slice() else {
+        return None;
+    };
+    if i.opcode != Opcode::Lcall
+        || i.prefixes.address != Size::Dword
+        || i.prefixes.operand != Size::Dword
+        || i.prefixes.lock
+        || i.prefixes.repeat != crate::Repeat::None
+        || prev?.opcode != Opcode::Pushfd
+    {
+        return None;
+    }
+    Some(format!(
+        "pm_chain({}, {});",
+        crate::operand::segment(*seg)?,
+        crate::operand::address(op)?
+    ))
+}
