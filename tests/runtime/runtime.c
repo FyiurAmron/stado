@@ -610,7 +610,9 @@ static void ticks_chain(void)
     ip = 5;
     sample.tv_sec += 10;
     unsigned before = ticks();
+    SetMemAbsB(0x440, 36);
     dos_interrupt(8);
+    assert(!GetMemAbsB(0x440));
     assert(sregs[CS] == 0x4000 && ip == 0x123 && ticks() > before);
     ip = PopWord();
     sregs[CS] = PopWord();

@@ -185,6 +185,13 @@ static int sample_clock(struct timespec *now, struct tm *local)
     /* Hold the last tick through a leap second. */
     uint32_t ticks = scaled >= day * 0x1800b0 ? 0x1800af : scaled / day;
     tick_part = scaled % day * 65536 / day;
+    /* BIOS diskette motor timeout (40:40) counts down on clock ticks. */
+    static uint32_t previous;
+    unsigned elapsed = ticks + (ticks < previous ? 0x1800b0 : 0) - previous;
+    uint8_t motor = GetMemAbsB(0x440);
+    if (motor && elapsed)
+        SetMemAbsB(0x440, elapsed >= motor ? 0 : motor - elapsed);
+    previous = ticks;
     SetMemAbsW(0x46c, ticks);
     SetMemAbsW(0x46e, ticks >> 16);
     backend_update(); /* programs print, then wait by the clock */
