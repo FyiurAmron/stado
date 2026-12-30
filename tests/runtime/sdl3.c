@@ -1,12 +1,18 @@
 /* Use the public seam and SDL event queue, including the BIOS peek path. */
 #include "cpu.h"
 #include "backend.h"
+#include "vga.h"
 #include <SDL3/SDL.h>
 #include "backend/sdl3/nuked/opl3.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pty.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 const char tpc_dir[] = ".";
 const uint8_t tpc_image[] = {0};
@@ -459,6 +465,47 @@ static void pad_keys(void)
     exit(0);
 }
 
+#ifndef _WIN32
+/* End a program in one of three ways. Its last text screen is the terminal's
+   to keep, unless the user closed the window or it shows graphics. */
+enum { DONE, CLOSED, GRAPHICS };
+static void ending(int how, const char *expected)
+{
+    int terminal, status;
+    pid_t child = forkpty(&terminal, NULL, NULL, NULL);
+    assert(child >= 0);
+    if (!child) {
+        wregs[AX] = 3;
+        dos_interrupt(0x10);
+        static const char text[] = "No \x9d.MOD";
+        for (unsigned i = 0; text[i]; ++i)
+            SetMemW(ES, 3 * 160 + i * 2, 0x700 | (uint8_t)text[i]);
+        SetMemW(ES, 5 * 160 + 4, 0x7df); /* half block */
+        if (how == CLOSED) {
+            SDL_Event event = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED};
+            assert(SDL_PushEvent(&event));
+            key(0);
+        }
+        if (how == GRAPHICS) {
+            wregs[AX] = 0x93; /* leave the memory alone */
+            dos_interrupt(0x10);
+            video_present();
+        }
+        wregs[AX] = 0x4c00;
+        dos_interrupt(0x21);
+    }
+    char out[4096] = "";
+    ssize_t size = 0, count;
+    while ((count = read(terminal, out + size, sizeof out - 1 - size)) > 0)
+        size += count;
+    close(terminal);
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    if (strcmp(out, expected))
+        fprintf(stderr, "Unexpected text after ending %d: %s\n", how, out);
+    assert(!strcmp(out, expected));
+}
+#endif
+
 void tpc_run(void)
 {
     /* A console-only compiler must not create an SDL window at startup. */
@@ -476,6 +523,11 @@ void tpc_run(void)
         filtered();
     if (getenv("STADO_PAD_SOUTH"))
         pad_keys();
+#ifndef _WIN32
+    ending(DONE, "No \u0141.MOD\r\n\r\n  \u2580\r\n");
+    ending(CLOSED, "");
+    ending(GRAPHICS, "");
+#endif
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};
     text.text.text = "X\xc5\x81";
     assert(SDL_PushEvent(&text));

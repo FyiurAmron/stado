@@ -45,6 +45,7 @@ static _Noreturn void fail(const char *what)
 
 static void shutdown_sdl(void)
 {
+    leave_text();
     if (screen)
         SDL_DestroyTexture(screen);
     if (audio)
@@ -325,6 +326,12 @@ void backend_cell(unsigned cell, uint16_t value)
     present(false);
 }
 
+static _Noreturn void quit(void)
+{
+    closed = true;
+    exit(0);
+}
+
 /* Do what the event filter could not. */
 static void apply_events(void)
 {
@@ -412,7 +419,7 @@ int backend_scan(void)
     apply_events();
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-            exit(0);
+            quit();
         if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
             dirty = true;
             present(true);
@@ -485,7 +492,7 @@ int backend_key(int peek)
         pointer_event(&event);
         switch (event.type) {
         case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-            exit(0);
+            quit();
         case SDL_EVENT_WINDOW_EXPOSED:
             dirty = true;
             present(true);

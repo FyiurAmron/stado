@@ -79,7 +79,7 @@ int backend_mouse(struct backend_mouse *state)
     apply_events();
     /* Leave keys queued, but let a guest that waits for a click quit. */
     if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
-        exit(0);
+        quit();
     SDL_Event event;
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_MOUSE_MOTION,
                           SDL_EVENT_MOUSE_BUTTON_UP) > 0)
