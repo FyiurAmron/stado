@@ -14,7 +14,7 @@ void tpc_dispatch(void);
 ";
 const X87: &str = "#include \"fpu.h\"\n";
 
-fn blocks(plan: &Plan, entry: usize) -> Vec<Vec<&Insn>> {
+pub(crate) fn blocks(plan: &Plan, entry: usize) -> Vec<Vec<&Insn>> {
     let mut starts = plan.roots.clone();
     starts.insert(entry);
     let mut ordered = plan.code.values().peekable();
@@ -48,7 +48,7 @@ fn blocks(plan: &Plan, entry: usize) -> Vec<Vec<&Insn>> {
 const MAX_BLOCKS: usize = 512;
 const MAX_INSNS: usize = 2048;
 
-fn chunks<T>(mut blocks: &[Vec<T>]) -> impl Iterator<Item = &[Vec<T>]> {
+pub(crate) fn chunks<T>(mut blocks: &[Vec<T>]) -> impl Iterator<Item = &[Vec<T>]> {
     std::iter::from_fn(move || {
         if blocks.is_empty() {
             return None;
@@ -68,7 +68,7 @@ fn chunks<T>(mut blocks: &[Vec<T>]) -> impl Iterator<Item = &[Vec<T>]> {
     })
 }
 
-fn jump(out: &mut String, starts: &BTreeSet<usize>, dest: usize) {
+pub(crate) fn jump(out: &mut String, starts: &BTreeSet<usize>, dest: usize) {
     if starts.contains(&dest) {
         // Declare just the symbols referenced here, including cross-file edges.
         writeln!(out, "    extern void b_{dest:x}(void);").unwrap();

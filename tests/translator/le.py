@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Build and run an original flat 386 LE program, without any game files."""
+
+import argparse
+import csv
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from harness import ROOT, SCRATCH
+
+CODE = 0x3000
+DATA = 0x45000
+BIAS = 1 << 20
+SIZE = 0x31000
+
+PROGRAM = f"""
+.intel_syntax noprefix
+.code32
+.data
+filename:
+.text
+start:
+    cmp esp, {BIAS + DATA + SIZE - 32}
+    jne failure
+    mov ebp, offset filename
+    cmp ebp, {BIAS + DATA}
+    jne failure
+    mov al, byte ptr es:[0x81]
+    mov [ebp + 72], al
+    cmp al, 'r'
+    je bad_return
+    cmp al, 'w'
+    je bad_write
+    cmp al, 's'
+    je bad_selector
+    cmp byte ptr es:[0x80], 3
+    jne failure
+    mov eax, ds
+    verr ax
+    jnz failure
+    lsl ecx, eax
+    jnz failure
+    cmp ecx, -1
+    jne failure
+    mov [ebp + 32], ebp
+    mov [ebp + 36], ax
+    les edi, [ebp + 32]
+    cmp edi, ebp
+    jne failure
+    cmp byte ptr es:[edi], 'I'
+    jne failure
+
+    mov edx, ebp
+    mov eax, 0x3d00
+    int 0x21
+    jc failure
+    movzx ebx, ax
+    lea edx, [ebp + 0x10000]
+    mov ecx, 0x10003
+    mov ah, 0x3f
+    int 0x21
+    jc failure
+    cmp eax, ecx
+    jne failure
+    mov ah, 0x3e
+    int 0x21
+    jc failure
+
+    mov esi, edx
+    lea edi, [ebp + 128]
+    mov ecx, 3
+    cld
+    rep movsd
+    mov ecx, 3
+    xor eax, eax
+sum:
+    add eax, [ebp + ecx*4 + 124]
+    loop sum
+    push eax
+    call double
+    cmp eax, 84
+    jne failure
+    cmp dword ptr [ebp + 0x25000], 0
+    jne failure
+
+    lea edx, [ebp + 0x20000]
+    mov ecx, 3
+    mov ebx, 1
+    mov eax, 0x4000
+    int 0x21
+    jc failure
+    mov eax, 0x4c07
+    int 0x21
+    jmp failure
+bad_return:
+    push 0x111
+    ret
+bad_write:
+    mov edi, {BIAS + CODE}
+    mov byte ptr [edi], 0
+    jmp failure
+bad_selector:
+    xor eax, eax
+    mov ds, ax
+    mov eax, [eax]
+    jmp failure
+failure:
+    mov eax, 0x4c01
+    int 0x21
+double:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp + 8]
+    add eax, eax
+    leave
+    ret 4
+"""
+
+
+def assemble(work, source):
+    obj = work / "flat.o"
+    out = work / "flat.bin"
+    subprocess.run(["as", "--32", "-o", obj], input=source.encode(), check=True)
+    subprocess.run(["objcopy", "-O", "binary", "-j", ".text", obj, out], check=True)
+    code = out.read_bytes()
+    # Preserve assembler relocation sites and addends as internal LE fixups.
+    records = bytearray()
+    lines = subprocess.check_output(["objdump", "-r", "-j", ".text", obj], text=True,
+                                    env=dict(os.environ, LC_ALL="C")).splitlines()
+    for line in lines:
+        if "R_386_" not in line:
+            continue
+        location, kind, section = line.split()
+        if kind != "R_386_32":
+            raise ValueError(f"unexpected test relocation {line}")
+        at = int(location, 16)
+        target, = struct.unpack_from("<I", code, at)
+        obj_id = {".text": 1, ".data": 2}[section]
+        records.extend(struct.pack("<BBhBH", 7, 0, at, obj_id, target))
+    return image(code, records)
+
+
+def image(code, fixups):
+    """Two objects, a short final page and a flat dword relocation."""
+    bw, inner, le = 0x60, 0x100, 0x180
+    objects, pages, index, records = 0xc4, 0xf4, 0xfc, 0x108
+    data = b"INPUT.BIN\0"
+    if len(code) > 4096 or le + records + len(fixups) > inner + 0x400:
+        raise ValueError("synthetic image too large")
+    result = bytearray(inner + 0x400)
+    for pos in (0, inner):
+        struct.pack_into("<9H", result, pos, 0x5a4d, bw, 1, 0, 4, 0, 0xffff, 0, 0)
+        struct.pack_into("<H", result, pos + 24, 0x40)
+        result[pos + 64] = 0xc3
+    result[bw:bw + 2] = b"BW"
+    struct.pack_into("<I", result, bw + 0x1c, inner)
+    struct.pack_into("<I", result, inner + 0x3c, le - inner)
+    result[le:le + 2] = b"LE"
+    result[le + 8] = 2
+    struct.pack_into("<8I", result, le + 0x14, 2, 1, 0, 2, SIZE, 4096,
+                     len(data), 12 + len(fixups))
+    struct.pack_into("<I", result, le + 0x38, index - objects)
+    struct.pack_into("<3I", result, le + 0x40, objects, 2, pages)
+    struct.pack_into("<3I", result, le + 0x68, index, records, records + len(fixups))
+    struct.pack_into("<I", result, le + 0x80, 0x400)
+    struct.pack_into("<6I", result, le + objects, len(code), CODE, 0x2005, 1, 1, 0)
+    struct.pack_into("<6I", result, le + objects + 24, SIZE, DATA, 0x2003, 2, 1, 0)
+    struct.pack_into(">2I", result, le + pages, 1 << 8, 2 << 8)
+    struct.pack_into("<3I", result, le + index, 0, len(fixups), len(fixups))
+    result[le + records:le + records + len(fixups)] = fixups
+    return result + code.ljust(4096, b"\0") + data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("mini", "sdl3"), default="mini")
+    args = parser.parse_args()
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=SCRATCH) as tmp:
+        work = Path(tmp)
+        exe, runner = work / "FLAT.EXE", work / "runner"
+        exe.write_bytes(assemble(work, PROGRAM))
+        subprocess.run([ROOT / "tools/build.sh", "--backend", args.backend, exe, runner],
+                       check=True, timeout=120)
+        with (work / "runner.gen/manifest.tsv").open() as f:
+            rows = list(csv.DictReader(f, delimiter="\t"))
+        addresses = {int(row["at"], 16) for row in rows}
+        if len(rows) != len(addresses) or min(addresses) != BIAS + CODE:
+            raise SystemExit("unexpected LE manifest")
+        for row in rows:
+            if row["mnemonic"] in ("jmp", "call") and not row["targets"]:
+                raise SystemExit(f"missing destinations: {row}")
+            if any(int(dest, 16) not in addresses for dest in row["targets"].split(",") if dest):
+                raise SystemExit(f"open control flow: {row}")
+        payload = struct.pack("<3I", 12, 14, 16).ljust(65536, b".") + b"OK\n"
+        (work / "INPUT.BIN").write_bytes(payload)
+        for arg, status, output in [("abc", 7, b"OK\n"), ("x", 1, b"")]:
+            proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
+            if (proc.returncode, proc.stdout) != (status, output):
+                raise SystemExit(f"{arg}: exit {proc.returncode}, {proc.stdout!r}, {proc.stderr!r}")
+        print(f"LE native {args.backend}: selectors and file I/O OK")
+        for arg, reason in [
+                ("r", b"unknown LE return"),
+                ("w", b"LE object access denied"),
+                ("s", b"LE selector limit")]:
+            proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
+            if proc.returncode != 125 or reason not in proc.stderr:
+                raise SystemExit(f"unsafe LE execution: {arg}: exit {proc.returncode}, {proc.stderr!r}")
+        print("LE runtime: refused invalid memory and return addresses")
+
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or "build/cargo")
+        stado = ROOT / target / "debug/stado"
+        out = work / "refused"
+        for source, reason in [
+                ("jmp *%eax", b"unresolved indirect jmp"),
+                ("call *%eax; mov $0x4c00, %eax; int $0x21", b"unresolved indirect call"),
+                ("lcall *(%eax); mov $0x4c00, %eax; int $0x21", b"unresolved indirect lcall"),
+                ("iretl", b"unsupported iret"),
+                ("int $0x21", b"unproven DOS termination"),
+                ("mov $0x4c00, %eax; int $0x31", b"unproven DOS termination"),
+                ("int $0xfe; mov $0x4c00, %eax; int $0x21", b"unsupported int")]:
+            exe.write_bytes(assemble(work, source + "\n"))
+            proc = subprocess.run([stado, exe, out], capture_output=True, timeout=10)
+            if proc.returncode != 1 or reason not in proc.stderr or out.exists():
+                raise SystemExit(f"expected rejection {reason!r}: {proc.stderr!r}")
+        print("LE static verification: rejected open transfers and interrupts")
+
+
+if __name__ == "__main__":
+    main()

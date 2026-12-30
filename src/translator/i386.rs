@@ -21,7 +21,7 @@ pub fn register(reg: Reg) -> Option<&'static str> {
 fn width(op: &Op) -> Option<u8> {
     match op {
         Op::Reg(r) if register(*r).is_some() => Some(4),
-        Op::Mem { width: 4, .. } => Some(4),
+        Op::Mem { width: 4, .. } | Op::Mem32 { width: 4, .. } => Some(4),
         _ if crate::data_transfer::segment(op) => None,
         _ => operand::width(op),
     }
@@ -36,7 +36,7 @@ fn location(op: &Op) -> Option<String> {
     ))
 }
 
-fn read(op: &Op) -> Option<String> {
+pub(crate) fn read(op: &Op) -> Option<String> {
     match op {
         Op::Imm(n) => Some(format!("{}u", *n as u32)),
         Op::Reg(r) if register(*r).is_some() => Some(format!("reg32({})", register(*r)?)),
@@ -45,7 +45,7 @@ fn read(op: &Op) -> Option<String> {
     }
 }
 
-fn write(op: &Op, value: &str) -> Option<String> {
+pub(crate) fn write(op: &Op, value: &str) -> Option<String> {
     match op {
         Op::Reg(r) if register(*r).is_some() => Some(format!("set32({}, {value});", register(*r)?)),
         Op::Mem { width: 4, .. } => Some(format!("SetMemL({}, {value});", location(op)?)),
@@ -187,7 +187,7 @@ pub fn lower(i: &Insn) -> Option<String> {
         (Opcode::Lea, [dst, src]) if width(dst)? == 4 => write(dst, &operand::address(src)?)?,
         (Opcode::Xchg, [a, b]) if width(a)? == 4 && width(b)? == 4 => {
             // Store memory before changing any register used in its address.
-            let (dst, reg) = if matches!(a, Op::Mem { .. }) {
+            let (dst, reg) = if matches!(a, Op::Mem { .. } | Op::Mem32 { .. }) {
                 (a, b)
             } else {
                 (b, a)

@@ -6,6 +6,9 @@
 
 #include "cpu.h"
 #include "devices.h"
+#ifdef STADO_LE
+#include "le.h"
+#endif
 #ifdef STADO_JOIN
 #include "linked.h"
 #include <setjmp.h>
@@ -22,12 +25,17 @@ int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
 
 _Noreturn void tpc_trap(const char *reason, uint32_t site)
 {
+#ifdef STADO_LE
+    fprintf(stderr, "stado: %s at %04x:%08x (site 0x%x), ESP=%08x EAX=%08x\n",
+            reason, sregs[CS], pm_eip, site, reg32(SP), reg32(AX));
+#else
     fprintf(stderr, "stado: %s at %04x:%04x (site 0x%x)\n"
             "AX=%04x BX=%04x CX=%04x DX=%04x SI=%04x DI=%04x BP=%04x "
             "SP=%04x DS=%04x ES=%04x SS=%04x FLAGS=%04x\n",
             reason, sregs[CS], ip, site, wregs[AX], wregs[BX], wregs[CX],
             wregs[DX], wregs[SI], wregs[DI], wregs[BP], wregs[SP],
             sregs[DS], sregs[ES], sregs[SS], CompressFlags());
+#endif
     exit(125);
 }
 
@@ -82,7 +90,7 @@ static void init_psp(int argc, char **argv)
 {
     /* Double NUL, number of extra strings (word), then the executable path.
        The compiler finds its own library on D: while sources live on C:. */
-#ifdef STADO_JOIN
+#if defined(STADO_JOIN) || defined(STADO_LE)
     static const char env[] = "PATH=C:\\\0\0\1\0";
     _Static_assert(sizeof env + 15 <= (TPC_PSP - 1 - ENV_SEG) * 16, "DOS image path");
 #else
@@ -93,6 +101,8 @@ static void init_psp(int argc, char **argv)
     memcpy(mem + ENV_SEG * 16, env, sizeof env);
 #ifdef STADO_JOIN
     strcpy((char *)mem + ENV_SEG * 16 + sizeof env - 1, current->path);
+#elif defined(STADO_LE)
+    strcpy((char *)mem + ENV_SEG * 16 + sizeof env - 1, pm_name);
 #endif
     allocation(TPC_PSP, DOS_TOP);
     uint8_t *psp = mem + PSP_BASE;
@@ -161,6 +171,11 @@ void dos_overlay(uint32_t name, uint32_t args)
     wregs[AX] = 0xffff;
 }
 
+#ifdef STADO_LE
+static void load(int argc, char **argv)
+{
+    IF = 1;
+#else
 static void load(int argc, char **argv, const uint8_t *image, size_t size,
                  uint16_t cs, uint16_t ss, uint16_t start, uint16_t sp)
 {
@@ -183,6 +198,7 @@ static void load(int argc, char **argv, const uint8_t *image, size_t size,
         stack < IMAGE_BASE || stack + 2 > DOS_TOP * 16u)
         tpc_trap("invalid MZ image, entry point or stack", 0);
     memcpy(mem + IMAGE_BASE, image, size);
+#endif
 
     /* Default interrupt vectors are distinct 0000:00nn service addresses. */
     for (unsigned n = 0; n < 256; ++n) {
@@ -211,7 +227,11 @@ static void load_current(int argc, char **argv)
 int main(int argc, char **argv)
 {
 #ifndef STADO_JOIN
+#ifdef STADO_LE
+    load(argc, argv);
+#else
     load(argc, argv, tpc_image, tpc_image_size, tpc_cs, tpc_ss, tpc_ip, tpc_sp);
+#endif
     dos_init(argc, argv);
     tpc_run();
 #else

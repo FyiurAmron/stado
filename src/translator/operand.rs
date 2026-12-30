@@ -77,13 +77,33 @@ pub fn width(op: &Op) -> Option<u8> {
     match op {
         Op::Reg(name) if byte_reg(*name).is_some() => Some(1),
         Op::Reg(name) => word_reg(*name).map(|_| 2),
-        Op::Mem { width, .. } if matches!(width, 1 | 2) => Some(*width),
+        Op::Mem { width, .. } | Op::Mem32 { width, .. } if matches!(width, 1 | 2) => Some(*width),
         _ => None,
     }
 }
 
 /// LEA and memory accesses wrap the offset before adding the segment base.
 pub fn address(op: &Op) -> Option<String> {
+    if let Op::Mem32 {
+        base,
+        index,
+        scale,
+        disp,
+        ..
+    } = *op
+    {
+        let mut sum = format!("{disp:#x}u");
+        if base != Reg::Absent {
+            sum += &format!(" + reg32({})", crate::i386::register(base)?);
+        }
+        if index != Reg::Absent {
+            if !matches!(scale, 1 | 2 | 4 | 8) {
+                return None;
+            }
+            sum += &format!(" + reg32({}) * {scale}u", crate::i386::register(index)?);
+        }
+        return Some(format!("({sum})"));
+    }
     let Op::Mem {
         base, index, disp, ..
     } = op
@@ -129,6 +149,11 @@ pub fn read(op: &Op) -> Option<String> {
             let (suffix, args) = memory(op)?;
             Some(format!("GetMem{suffix}({args})"))
         }
+        Op::Mem32 { seg, width, .. } if matches!(width, 1 | 2 | 4) => Some(format!(
+            "pm_read({}, {}, {width})",
+            segment(*seg)?,
+            address(op)?
+        )),
         Op::Mem32 { .. } => None,
     }
 }
@@ -146,6 +171,11 @@ pub fn write(op: &Op, value: &str) -> Option<String> {
             let bits = width(op)? * 8;
             Some(format!("SetMem{suffix}({args}, (uint{bits}_t)({value}));"))
         }
+        Op::Mem32 { seg, width, .. } if matches!(width, 1 | 2 | 4) => Some(format!(
+            "pm_write({}, {}, {width}, {value});",
+            segment(*seg)?,
+            address(op)?
+        )),
         Op::Mem32 { .. } => None,
     }
 }

@@ -4,8 +4,8 @@
 (no Win32/Linux input binary support planned) recompiler
 (i.e. binary-to-binary compiler).
 
-It recompiles 16-bit real-mode DOS MZ executables into native x86-64 binaries
-for Linux and Windows by generating C that strictly matches
+It recompiles 16-bit real-mode DOS MZ and 32-bit DOS/4GW executables into native
+x86-64 binaries for Linux and Windows by generating C that strictly matches
 the disassembled input binary with a cut on the OS integration seam, and then
 links a runtime for DOS and BIOS services on that seam. The final binary then
 runs natively without the original EXE, without any DOS emulator etc.

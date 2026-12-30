@@ -12,7 +12,7 @@ pub(super) struct Metadata {
     pub sp: u16,
 }
 
-fn dos_name(path: &Path) -> Result<String, String> {
+pub(crate) fn dos_name(path: &Path) -> Result<String, String> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())

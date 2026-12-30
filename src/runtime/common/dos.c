@@ -1,4 +1,7 @@
 #include "cpu.h"
+#ifdef STADO_LE
+#include "le.h"
+#endif
 
 #include <errno.h>
 #include "host.h"
@@ -167,7 +170,11 @@ int dos_line(int fd, uint16_t count)
     }
     unsigned n = 0;
     while (n < count && taken < size)
+#ifdef STADO_LE
+        pm_write(DS, reg32(DX) + n++, 1, line[taken++]);
+#else
         SetMemB(DS, wregs[DX] + n++, line[taken++]);
+#endif
     if (taken == size)
         size = taken = 0;
     wregs[AX] = n;
@@ -179,11 +186,13 @@ static void dos_service(void)
     uint8_t ah = wregs[AX] >> 8;
     uint8_t dl = wregs[DX];
 
+#ifndef STADO_LE
     /* DOS saves the caller's interrupt stack in the PSP. */
     if (ah < 0x6c && ah != 0x50 && ah != 0x51 && ah != 0x62 && ah != 0x64) {
         SetMemAbsW(TPC_PSP * 16u + 0x2e, wregs[SP]);
         SetMemAbsW(TPC_PSP * 16u + 0x30, sregs[SS]);
     }
+#endif
 
     switch (ah) {
     case 0x00:
@@ -245,6 +254,39 @@ static void dos_service(void)
             interrupt_error(0x21, "unsupported DOS service");
     }
 }
+
+#ifdef STADO_LE
+/* The extender invokes DOS without pushing a real-mode interrupt frame
+   on the protected stack. Only forward services with a known pointer ABI. */
+void pm_dos(void)
+{
+    switch (wregs[AX] >> 8) {
+    case 0xff: /* unsupported extender query: DOS invalid function */
+        wregs[AX] = 1;
+        CF = 1;
+        return;
+    case 0x09:
+        for (uint32_t at = reg32(DX);; ++at) {
+            uint8_t c = pm_read(DS, at, 1);
+            if (c == '$') {
+                SetModRMRegB(0, c);
+                return;
+            }
+            put_byte(0x21, c);
+            if (at == UINT32_MAX)
+                tpc_trap("unterminated LE DOS string", at);
+        }
+    case 0x00: case 0x01: case 0x02: case 0x06: case 0x07: case 0x08:
+    case 0x0b: case 0x2a: case 0x2c: case 0x30: case 0x39: case 0x3c: case 0x3d:
+    case 0x3e: case 0x3f: case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
+    case 0x45: case 0x46: case 0x4c: case 0x57: case 0x5b: case 0x67: case 0x68:
+        dos_service();
+        return;
+    default:
+        tpc_trap("unsupported protected-mode DOS function", wregs[AX]);
+    }
+}
+#endif
 
 static uint16_t bcd(unsigned value)
 {
@@ -386,6 +428,23 @@ static void native_service(uint8_t n)
     }
     interrupt_error(n, "unsupported interrupt or function");
 }
+
+#ifdef STADO_LE
+void pm_bios(uint8_t n)
+{
+    /* These services use registers only. Services taking real-mode buffers
+       need separate marshaling before they can be used by a flat caller. */
+    if (n == 0x33 && wregs[AX] == 0x53c1)
+        return; /* No Logitech SWIFT extension: leave the inquiry unclaimed. */
+    uint8_t ah = wregs[AX] >> 8;
+    if ((n == 0x10 && (ah <= 0x0f || ah == 0x1a)) || n == 0x1a ||
+        (n == 0x33 && (wregs[AX] <= 0x08 || wregs[AX] == 0x0b ||
+                       wregs[AX] == 0x21 || wregs[AX] == 0x24)))
+        native_service(n);
+    else
+        tpc_trap("unsupported LE BIOS function", wregs[AX]);
+}
+#endif
 
 void dos_init(int argc, char **argv)
 {

@@ -7,6 +7,8 @@ use std::ops::Range;
 
 mod discover;
 mod fixup;
+mod lower;
+mod native;
 
 const HEADER_SIZE: usize = 0xc4;
 const PAGE_SIZE: usize = 4096;
@@ -323,6 +325,40 @@ impl Image<'_> {
         (addr - obj.base < obj.size).then_some(obj)
     }
 
+    // A flat data selector must also see conventional memory (including the
+    // BIOS data area and VGA). Move low-based modules as a unit. Relative
+    // branches and the low words of internal pointers stay unchanged.
+    fn reserve_low_memory(&mut self) -> Result<(), String> {
+        const BIAS: u32 = 1 << 20;
+        if self.by_base.keys().all(|&base| base >= BIAS) {
+            return Ok(());
+        }
+        let move_up = |v: u32| v.checked_add(BIAS).ok_or("LE relocation exceeds 32 bits");
+        for (&source, &value) in &self.pointers {
+            let obj = self.object_at(source).unwrap();
+            let offset = (source - obj.base) as usize;
+            let range = obj.pages.clone();
+            let pages = &mut self.pages[range];
+            for (at, byte) in (offset..).zip(move_up(value)?.to_le_bytes()) {
+                pages[at / PAGE_SIZE].bytes.to_mut()[at % PAGE_SIZE] = byte;
+            }
+        }
+        self.pointers = self
+            .pointers
+            .iter()
+            .map(|(&at, &target)| Ok((move_up(at)?, move_up(target)?)))
+            .collect::<Result<_, &str>>()?;
+        self.by_base.clear();
+        for (index, obj) in self.objects.iter_mut().enumerate() {
+            move_up(obj.base + (obj.size - 1))?;
+            obj.base = move_up(obj.base)?;
+            self.by_base.insert(obj.base, index);
+        }
+        self.stack.linear = move_up(self.stack.linear)?;
+        self.entry.linear = move_up(self.entry.linear)?;
+        Ok(())
+    }
+
     /// Read up to the object limit. Pages beyond the page map are BSS;
     /// avoid allocating an entire virtual object just to represent zeros.
     fn read(&self, obj: &Object, offset: usize, out: &mut [u8]) -> usize {
@@ -335,14 +371,6 @@ impl Image<'_> {
                 .map_or(0, |p| p.bytes[at % PAGE_SIZE]);
         }
         len
-    }
-
-    /// Explain why there is no C for this image yet.
-    pub(super) fn unsupported(&self) -> Result<String, String> {
-        Ok(format!(
-            "static verification failed (32-bit protected-mode LE):\n{}",
-            self.summary(&discover::walk(self)?)
-        ))
     }
 
     fn summary(&self, walk: &discover::Walk) -> String {

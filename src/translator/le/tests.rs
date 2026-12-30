@@ -115,6 +115,34 @@ fn maps_pages_and_relocates_by_width_at_preferred_bases() {
 }
 
 #[test]
+fn reserves_low_memory_and_rebases_crossing_sources_once() {
+    let data = sample();
+    let mut image = load(&data).unwrap().unwrap();
+    image.reserve_low_memory().unwrap();
+    image.reserve_low_memory().unwrap();
+    assert_eq!(
+        (image.entry.linear, image.stack.linear),
+        (0x113ffd, 0x1c0100)
+    );
+    assert_eq!(image.pointers[&0x113ffe], 0x1c0100);
+    let mut bytes = [0; 4];
+    image.read(&image.objects[0], 0xffe, &mut bytes);
+    assert_eq!(dword(&bytes, 0), 0x1c0100);
+    image.read(&image.objects[1], 0, &mut bytes);
+    assert_eq!(bytes, [0xaa, 5, 0x20, 0xaa]);
+    assert!(image.object_at(0x13ffd).is_none());
+    assert_eq!(discover::walk(&image).unwrap().calls, [0x113004]);
+
+    let mut data = sample();
+    put(&mut data, OBJECTS + 28, 0xfffff000);
+    let mut image = load(&data).unwrap().unwrap();
+    assert!(image
+        .reserve_low_memory()
+        .unwrap_err()
+        .contains("exceeds 32 bits"));
+}
+
+#[test]
 fn rejects_code_in_zero_fill_or_across_a_short_final_page() {
     for (number, offset, message) in [
         (3, 0, "outside mapped"),

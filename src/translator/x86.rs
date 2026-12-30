@@ -239,7 +239,7 @@ impl Opcode {
     }
 
     /// REP on these strings also tests ZF.
-    fn compares(self) -> bool {
+    pub(crate) fn compares(self) -> bool {
         use Opcode::*;
         matches!(self, Cmpsb | Cmpsw | Cmpsd | Scasb | Scasw | Scasd)
     }

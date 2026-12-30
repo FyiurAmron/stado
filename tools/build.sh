@@ -105,7 +105,14 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
         flags+=(-DSTADO_JOIN)
         extra=(registry.o)
     fi
+    if [[ -f gen/blocks_le.c ]]; then
+        flags+=(-DSTADO_LE)
+        extra+=(le.o)
+    fi
     build_runtime
+    if [[ -f gen/blocks_le.c ]]; then
+        "$cc" "${flags[@]}" -c "$runtime/le.c"
+    fi
     for ((i=1; i<=${#joined[@]}; ++i)); do
         mkdir "obj_$i"
         (

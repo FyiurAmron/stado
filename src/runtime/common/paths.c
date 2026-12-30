@@ -15,6 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "cpu.h"
+#ifdef STADO_LE
+#include "le.h"
+#endif
 #include "host.h"
 #ifdef STADO_JOIN
 #include "linked.h"
@@ -209,10 +212,20 @@ int dos_path(char *out, size_t cap, const char *guest, int create)
     return error ? error : resolve(out, cap, path, create != 0);
 }
 
+#ifdef STADO_LE
+static int read_path(char out[DOS_PATH], unsigned seg, uint32_t off)
+#else
 static int read_path(char out[DOS_PATH], unsigned seg, uint16_t off)
+#endif
 {
     for (unsigned i = 0; i < DOS_PATH; ++i) {
+#ifdef STADO_LE
+        if (i > UINT32_MAX - off)
+            return 3;
+        out[i] = pm_read(seg, off + i, 1);
+#else
         out[i] = GetMemB(seg, off + i);
+#endif
         if (!out[i])
             return 0;
     }
@@ -356,7 +369,11 @@ static int find_file(const char *pattern)
 static int path_operation(uint8_t ah)
 {
     char guest[DOS_PATH], path[DOS_PATH], host[PATH_MAX];
+#ifdef STADO_LE
+    int error = read_path(guest, DS, reg32(ah == 0x60 ? SI : DX));
+#else
     int error = read_path(guest, DS, wregs[ah == 0x60 ? SI : DX]);
+#endif
     if (error)
         return error;
     if (ah == 0x4e)

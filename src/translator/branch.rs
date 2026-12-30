@@ -11,7 +11,7 @@ pub fn condition_code(byte: u8) -> &'static str {
     condition(order[usize::from(byte & 15)]).unwrap()
 }
 
-fn condition(opcode: Opcode) -> Option<&'static str> {
+pub(crate) fn condition(opcode: Opcode) -> Option<&'static str> {
     Some(match opcode {
         Opcode::Jo => "OF",
         Opcode::Jno => "!OF",

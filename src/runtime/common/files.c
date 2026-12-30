@@ -1,6 +1,9 @@
 /* INT 21h file services for one compiler process. */
 #define _POSIX_C_SOURCE 200809L
 #include "cpu.h"
+#ifdef STADO_LE
+#include "le.h"
+#endif
 #include "backend.h"
 #include "devices.h"
 #include "vga.h"
@@ -78,7 +81,13 @@ static int open_file(uint8_t ah)
     char name[128], path[PATH_MAX];
     size_t i;
     for (i = 0; i < sizeof name; ++i) {
+#ifdef STADO_LE
+        if (i > UINT32_MAX - reg32(DX))
+            return 3;
+        name[i] = pm_read(DS, reg32(DX) + i, 1);
+#else
         name[i] = GetMemB(DS, wregs[DX] + i);
+#endif
         if (!name[i])
             break;
     }
@@ -159,7 +168,11 @@ static int duplicate(struct handle *source, bool force)
 
 static int transfer(struct handle *h, bool writing)
 {
+#ifdef STADO_LE
+    size_t count = reg32(CX);
+#else
     size_t count = wregs[CX];
+#endif
     if (!count) {
         /* DOS write(0) sets the size at the current position. */
         if (writing && h->info && !(h->info & 0x80)) {
@@ -167,10 +180,44 @@ static int transfer(struct handle *h, bool writing)
             if (pos < 0 || ftruncate(h->fd, pos) < 0)
                 return host_error();
         }
+#ifdef STADO_LE
+        set32(AX, 0);
+#else
         wregs[AX] = 0;
+#endif
         return 0;
     }
 
+#ifdef STADO_LE
+    if (h->kind == VOICE)
+        return 5;
+    uint32_t start = reg32(DX);
+    uint8_t *buffer = pm_pointer(DS, start, count, !writing);
+    if (h->kind == CONSOLE) {
+        if (!writing && dos_line(h->fd, count < 65536 ? count : 65535)) {
+            set32(AX, wregs[AX]);
+            return 0;
+        }
+        if (writing && video_console(h->fd)) {
+            for (size_t i = 0; i < count; ++i)
+                video_teletype(buffer[i], 1);
+            set32(AX, count);
+            return 0;
+        }
+    }
+    int video = vga_hook && start < 0xb0000 && start + count > 0xa0000;
+    if (writing && video)
+        vga_fetch(start, count);
+    int n;
+    do {
+        n = host_transfer(h->fd, writing, buffer, count, NULL, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0)
+        return host_error();
+    if (!writing && video)
+        vga_store(start, n);
+    set32(AX, n);
+#else
     if (h->kind == VOICE) {
         if (writing)
             return 5;
@@ -210,6 +257,7 @@ static int transfer(struct handle *h, bool writing)
     if (!writing && vga_hook)
         vga_store(start, n);
     wregs[AX] = n;
+#endif
     return 0;
 }
 

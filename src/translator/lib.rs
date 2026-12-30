@@ -40,7 +40,7 @@ pub use x86::{Opcode, Prefixes, Reg, Repeat, Size};
 pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
     let (exe, data) = read_exe(exe)?;
     if let Some(image) = le::load(&data)? {
-        return Err(image.unsupported()?);
+        return image.generate(&exe, out);
     }
     generate_mz(&exe, &data, out, "").map(|_| ())
 }
@@ -118,12 +118,8 @@ fn image_source(image: &Image, loaded: &[u8], ss: u16, sp: u16, dir: &Path) -> S
     ] {
         writeln!(c, "const uint16_t tpc_{name} = 0x{value:04x};").unwrap();
     }
-    // Preserve arbitrary Linux path bytes without C quoting ambiguities.
-    c.push_str("const char tpc_dir[] = \"");
-    for b in dir.as_os_str().as_encoded_bytes() {
-        write!(c, "\\{b:03o}").unwrap();
-    }
-    c.push_str("\";\nconst uint8_t tpc_image[] = {\n");
+    append_dir(&mut c, dir);
+    c.push_str("const uint8_t tpc_image[] = {\n");
     for row in loaded.chunks(16) {
         for b in row {
             write!(c, "0x{b:02x},").unwrap();
@@ -132,6 +128,15 @@ fn image_source(image: &Image, loaded: &[u8], ss: u16, sp: u16, dir: &Path) -> S
     }
     c.push_str("};\nconst size_t tpc_image_size = sizeof tpc_image;\n");
     c
+}
+
+// Preserve arbitrary Linux path bytes without C quoting ambiguities.
+fn append_dir(c: &mut String, dir: &Path) {
+    c.push_str("const char tpc_dir[] = \"");
+    for b in dir.as_os_str().as_encoded_bytes() {
+        write!(c, "\\{b:03o}").unwrap();
+    }
+    c.push_str("\";\n");
 }
 
 fn manifest(image: &Image, plan: &Plan) -> Result<(String, usize), String> {
