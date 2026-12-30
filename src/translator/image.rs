@@ -24,6 +24,23 @@ pub struct Insn {
     pub control: bool,
 }
 
+impl Insn {
+    pub(crate) fn is(&self, opcode: Opcode, ops: &[Op]) -> bool {
+        self.opcode == opcode && self.ops == ops && self.prefixes == Prefixes::default()
+    }
+}
+
+/// A 16-bit memory operand with the default segment and no index.
+pub(crate) fn mem(base: Reg, disp: i64, width: u8) -> Op {
+    Op::Mem {
+        seg: if base == Reg::BP { Reg::SS } else { Reg::DS },
+        base,
+        index: Reg::Absent,
+        disp,
+        width,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
     Reg(Reg),

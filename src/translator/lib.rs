@@ -21,6 +21,7 @@ mod le;
 mod linked;
 pub mod lower;
 pub mod model;
+mod msc;
 mod mz;
 mod operand;
 mod pointers;

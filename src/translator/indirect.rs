@@ -193,6 +193,15 @@ fn indexed(
                 );
             }
         }
+        // Microsoft C: CMP AX,max; JBE scale; JMP default; ADD AX,AX; XCHG BX,AX.
+        if let [.., 0x3d, l, h, 0x76, 3, 0xe9, _, _, 3, 0xc0, 0x93]
+        | [.., 0x3d, l, h, 0x77, _, 3, 0xc0, 0x93] = prior
+        {
+            let count = usize::from(u16::from_le_bytes([*l, *h])) + 1;
+            if disp + count * 2 <= 65536 && start + count * 2 <= d.len() {
+                return targets(d, cs, start, 2, count);
+            }
+        }
         // Borland C++ 3 scales with ADD BX,BX.
         if let [.., 0x83, 0xfb, n @ 0..=127, 0x77, _, 3, 0xdb]
         | [.., 0x83, 0xfb, n @ 0..=127, 0x76, 3, 0xe9, _, _, 3, 0xdb] = prior
@@ -352,19 +361,26 @@ pub(crate) fn far_callbacks(
         let Some(second) = code.get(&next) else {
             continue;
         };
-        let Some((high, Op::Reg(Reg::CS))) = direct_store(second) else {
+        let Some((high, source)) = direct_store(second) else {
             continue;
         };
         let end = next + second.bytes.len();
+        let segment = match source {
+            Op::Reg(Reg::CS) if image.relocs.range(at..end).next().is_none() => cs,
+            Op::Imm(s) if image.relocs.range(at..end).copied().eq([end - 2]) => *s as u16,
+            _ => continue,
+        };
         if slot.checked_add(2) != Some(high)
             || usize::from(ip) + (end - at) > 65536
-            || image.relocs.range(at..end).next().is_some()
-            || crate::reloc::linear(cs, *offset as u16) >= image.code.len()
+            || crate::reloc::linear(segment, *offset as u16) >= image.code.len()
         {
             continue;
         }
         for &site in sites {
-            result.entry(site).or_default().insert((cs, *offset as u16));
+            result
+                .entry(site)
+                .or_default()
+                .insert((segment, *offset as u16));
         }
     }
     result

@@ -155,6 +155,7 @@ fn check_edges(
             .is_none_or(|targets| targets.is_empty())
             && !expected.seams.contains_key(&at)
             && !crate::indirect::empty_crt_call(image, &expected.code, at)
+            && !crate::msc::empty_hook(image, expected, i)
         {
             report.add("unresolved indirect", at, format!("{name} {:?}", i.ops));
         }

@@ -1,12 +1,58 @@
-//! Interrupt handlers installed through Borland's setvect(). Their far
-//! addresses are call arguments, so no decoded transfer names them.
+//! Interrupt handlers installed via DOS or through a C library. Their far
+//! addresses can be data or call arguments rather than direct transfers.
 
-use crate::discover::{linear, Address};
+use crate::discover::{linear, Address, Decoder};
 use crate::{Image, Insn, Opcode};
 
 /// Vectors raised by the PIC, or by the BIOS timer handler.
 pub fn irq(n: u8) -> bool {
     matches!(n, 8..=15 | 0x1c | 0x70..=0x77)
+}
+
+// MOV AH,25h; MOV AL,n; LDS DX,CS:[pointer]; INT 21h.
+pub(crate) fn installed(image: &Image, cs: u16, at: usize) -> Option<(u8, Address)> {
+    let &[.., 0xb4, 0x25, 0xb0, n, 0x2e, 0xc5, 0x16, a, b] = image.code.get(..at)? else {
+        return None;
+    };
+    let p = linear((cs, u16::from_le_bytes([a, b])));
+    let &[l, h, c, d] = image.code.get(p..p + 4)? else {
+        return None;
+    };
+    image
+        .relocs
+        .range(p.saturating_sub(1)..p + 4)
+        .copied()
+        .eq([p + 2])
+        .then_some((n, (u16::from_le_bytes([c, d]), u16::from_le_bytes([l, h]))))
+}
+
+// DOS 35h leaves the previous vector in ES:BX. A handler can chain by
+// installing that pair into an EA instruction. Identify the placeholder
+// before following it: 0000:0000 is not a real direct destination.
+pub(crate) fn chain(image: &Image, cs: u16, ip: u16) -> Option<usize> {
+    let slot = ip.checked_add(1)?;
+    let high = slot.checked_add(2)?;
+    let base = linear((cs, 0));
+    let end = (base + 65536).min(image.code.len());
+    let patch = base + usize::from(ip);
+    if patch + 5 > end
+        || image
+            .relocs
+            .range(patch.saturating_sub(1)..patch + 5)
+            .next()
+            .is_some()
+    {
+        return None;
+    }
+    image.code[base..end].windows(27).enumerate().find_map(|(offset, s)| {
+        let &[0xb4, 0x35, 0xb0, n, 0xcd, 0x21, 0x2e, 0x89, 0x1e, a, b,
+            0x2e, 0x8c, 6, c, d, .., 0xcd, 0x21] = s else { return None };
+        let at = base + offset;
+        (irq(n) && u16::from_le_bytes([a, b]) == slot && u16::from_le_bytes([c, d]) == high
+            && installed(image, cs, at + 25)?.0 == n
+            && image.relocs.range(at.saturating_sub(1)..at+27).next().is_none())
+            .then_some(at)
+    })
 }
 
 // Borland setvect(int, void interrupt (*)()): PUSH BP; MOV BP,SP; save
@@ -54,9 +100,36 @@ fn setvect_args(image: &Image, cs: u16, end: usize, pushed: bool) -> Option<(u8,
     (image.relocs.contains(&seg) && linear(handler) < d.len()).then_some((vector, handler))
 }
 
+fn dos_setvect(decoder: &Decoder, d: &[u8], entry: usize) -> bool {
+    use crate::image::mem;
+    use crate::Op::{Imm, Reg as R};
+    use crate::Reg::*;
+    use Opcode::*;
+
+    if d.get(entry) != Some(&0x55) {
+        return false;
+    }
+    let Some([save, frame, vector, ds, handler, service, dos]) = decoder.sequence(d, entry) else {
+        return false;
+    };
+    save.is(Push, &[R(BP)])
+        && frame.is(Mov, &[R(BP), R(SP)])
+        && vector.is(Mov, &[R(AX), mem(BP, 6, 2)])
+        && ds.is(Push, &[R(DS)])
+        && handler.is(Lds, &[R(DX), mem(BP, 8, 4)])
+        && service.is(Mov, &[R(AH), Imm(0x25)])
+        && dos.is(Int, &[Imm(0x21)])
+}
+
 // Return the vector and handler that a CALL, or a JMP to a shared call
 // tail, installs through setvect().
-pub fn installs(image: &Image, i: &Insn, cs: u16, target: Address) -> Option<(u8, Address)> {
+pub(crate) fn installs(
+    decoder: &Decoder,
+    image: &Image,
+    i: &Insn,
+    cs: u16,
+    target: Address,
+) -> Option<(u8, Address)> {
     let d = &image.code;
     let far = |at: usize| {
         let &[0x9a, a, b, c, e] = d.get(at..at + 5)? else {
@@ -66,6 +139,22 @@ pub fn installs(image: &Image, i: &Insn, cs: u16, target: Address) -> Option<(u8
         image.relocs.contains(&(at + 3)).then_some(linear(addr))
     };
     match i.opcode {
+        // Microsoft _dos_setvect(vector, handler). A restore can pass a
+        // pointer read from data instead of a relocated code address.
+        Opcode::Lcall if dos_setvect(decoder, d, linear(target)) => {
+            let [.., 0xb8, a, b, 0xba, c, e, 0x52, 0x50, 0xb8, n, 0, 0x50] = &d[..i.at] else {
+                return None;
+            };
+            image
+                .relocs
+                .range(i.at - 12..i.at)
+                .copied()
+                .eq([i.at - 8])
+                .then_some((
+                    *n,
+                    (u16::from_le_bytes([*c, *e]), u16::from_le_bytes([*a, *b])),
+                ))
+        }
         Opcode::Lcall if setvect(d, linear(target)) => setvect_args(image, cs, i.at, true),
         Opcode::Call if setvect(d, linear(target)) => {
             let end = i.at - usize::from(d[..i.at].ends_with(&[0x0e]));
@@ -105,6 +194,32 @@ mod tests {
             ip: 0,
             relocs: Default::default(),
         }
+    }
+
+    #[test]
+    fn saved_vector_patches_an_operand_without_decoding_zero() {
+        let mut img = image(&[0; 0x44]);
+        img.ip = 0x10;
+        img.code[0x10..0x2c].copy_from_slice(&[
+            0xb4, 0x35, 0xb0, 13, 0xcd, 0x21, // INT 21h, 350Dh
+            0x2e, 0x89, 0x1e, 0x31, 0, 0x2e, 0x8c, 6, 0x33, 0, // save ES:BX
+            0xb4, 0x25, 0xb0, 13, 0x2e, 0xc5, 0x16, 0x40, 0, 0xcd, 0x21, 0xc3,
+        ]);
+        img.code[0x30] = 0xea;
+        img.code[0x40] = 0x30;
+        img.relocs.insert(0x42);
+        let mut plan = discover(&img).unwrap();
+        assert!(plan.irq && plan.roots.contains(&0x30));
+        assert!(!plan.code.contains_key(&0));
+        assert!(plan.code[&0x30].targets.is_empty());
+        assert!(plan.seams[&0x30].contains("GetMemAbsW"));
+        crate::seam::analyze(&img, &mut plan).unwrap();
+        crate::verify::verify(&img, &plan).unwrap();
+        img.code[0x13] = 9;
+        assert_eq!(chain(&img, 0, 0x30), None);
+        img.code[0x13] = 13;
+        img.relocs.clear();
+        assert_eq!(chain(&img, 0, 0x30), None);
     }
 
     // PUSH BP; MOV BP,SP; PUSH SI; PUSH DI; MOV AH,25h; MOV AL,[bp+6];

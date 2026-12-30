@@ -430,6 +430,20 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
 pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
     let d = &image.code;
     for (&at, i) in &plan.code {
+        // Microsoft int86 builds INT n; RETF on the stack. The caller
+        // saves BP itself. INT 25/26 have a different stack convention.
+        if crate::msc::int86(image, &plan.code, i) {
+            plan.seams.insert(
+                at,
+                format!(
+                    "uint16_t stub = wregs[BP]-10; uint8_t n = GetMemB(SS, stub+1); \
+                 if (GetMemW(SS, stub-4) != stub || GetMemW(SS, stub-2) != sregs[SS] || \
+                     GetMemB(SS, stub) != 0xcd || GetMemB(SS, stub+2) != 0xcb || \
+                     n == 0x25 || n == 0x26) tpc_trap(\"unsupported int86 stub\", {at}); \
+                 dos_interrupt(n);"
+                ),
+            );
+        }
         // A PUSHF/far call to the previously saved IRQ0 handler uses IRET.
         // The BIOS vector is synthetic; installed handlers are guest roots.
         if i.bytes == [0xff, 0x1f]

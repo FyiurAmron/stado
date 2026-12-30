@@ -15,14 +15,38 @@ pub(crate) fn linear((seg, ip): Address) -> usize {
 }
 
 /// The decoder, for passes that must probe bytes outside the graph.
-pub(crate) struct Decoder(Capstone);
-
-impl Decoder {
-    pub(crate) fn decode(&self, data: &[u8], at: usize) -> Option<Insn> {
-        decode(&self.0, data, at)
-    }
+pub(crate) struct Decoder {
+    cs: Capstone,
 }
 
+impl Decoder {
+    pub(crate) fn new() -> Result<Self, String> {
+        let cs = Capstone::new()
+            .x86()
+            .mode(ArchMode::Mode16)
+            .detail(true)
+            .build()
+            .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?;
+        Ok(Self { cs })
+    }
+
+    pub(crate) fn decode(&self, data: &[u8], at: usize) -> Option<Insn> {
+        decode(&self.cs, data, at)
+    }
+    /// Probe a short run of ordinary 16-bit instructions outside the graph.
+    pub(crate) fn sequence<const N: usize>(&self, data: &[u8], mut at: usize) -> Option<[Insn; N]> {
+        let mut run = Vec::with_capacity(N);
+        for _ in 0..N {
+            let i = self.decode(data, at)?;
+            if i.prefixes != Default::default() {
+                return None;
+            }
+            at += i.bytes.len();
+            run.push(i);
+        }
+        run.try_into().ok()
+    }
+}
 fn in_segment(seg: u16, at: usize) -> Option<Address> {
     let ip = at.checked_sub(linear((seg, 0)))?;
     Some((seg, ip.try_into().ok()?))
@@ -390,20 +414,14 @@ fn walk_from(
     entries: BTreeSet<Address>,
 ) -> Result<(Plan, Option<String>), String> {
     let mut error = None;
-    let decoder = Decoder(
-        Capstone::new()
-            .x86()
-            .mode(ArchMode::Mode16)
-            .detail(true)
-            .build()
-            .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?,
-    );
-    let cs = &decoder.0;
+    let decoder = Decoder::new()?;
+    let cs = &decoder.cs;
     let mut plan = Plan::default();
     let mut pending: Vec<_> = entries.into_iter().collect();
     plan.roots.extend(pending.iter().copied().map(linear));
     let mut visited = BTreeSet::new();
     let mut segments = BTreeSet::new();
+    let mut chains = BTreeMap::new();
     loop {
         while let Some(addr @ (seg, ip)) = pending.pop() {
             if !visited.insert(addr) {
@@ -418,12 +436,24 @@ fn walk_from(
             let i = match plan.code.entry(at) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
-                    let Some(i) = decode(cs, &image.code, at) else {
+                    let Some(mut i) = decoder.decode(&image.code, at) else {
                         error.get_or_insert(format!(
                             "invalid instruction at {seg:04x}:{ip:04x} ({at:x})"
                         ));
                         continue;
                     };
+                    if i.bytes == [0xea, 0, 0, 0, 0] {
+                        if let Some(installer) = vectors::chain(image, seg, ip) {
+                            chains.insert(at, (seg, installer));
+                            i.ops = vec![Op::Mem {
+                                seg: Reg::CS,
+                                base: Reg::Absent,
+                                index: Reg::Absent,
+                                disp: i64::from(ip) + 1,
+                                width: 4,
+                            }];
+                        }
+                    }
                     e.insert(i)
                 }
             };
@@ -435,7 +465,8 @@ fn walk_from(
             }
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             if let Some(target) = direct(i, next) {
-                if let Some((vector, handler)) = vectors::installs(image, i, seg, target) {
+                if let Some((vector, handler)) = vectors::installs(&decoder, image, i, seg, target)
+                {
                     plan.irq |= vectors::irq(vector);
                     plan.roots.insert(linear(handler));
                     pending.push(handler);
@@ -504,6 +535,11 @@ fn walk_from(
             // DOS set-vector: mov dx,handler; push cs; pop ds; mov ax,25xxh; int 21h.
             // Borland loads AX first.
             if i.bytes == [0xcd, 0x21] {
+                if let Some((vector, handler)) = vectors::installed(image, seg, at) {
+                    plan.irq |= vectors::irq(vector);
+                    plan.roots.insert(linear(handler));
+                    pending.push(handler);
+                }
                 if let [.., 0xba, a, b, 0x0e, 0x1f, 0xb8, vector, 0x25]
                 | [.., 0x0e, 0x1f, 0xba, a, b, 0xb8, vector, 0x25]
                 | [.., 0xb8, vector, 0x25, 0x0e, 0x1f, 0xba, a, b]
@@ -522,7 +558,10 @@ fn walk_from(
         for (site, targets) in resolve(image, &plan.code, &visited) {
             plan.indirect.entry(site).or_default().extend(targets);
         }
-        let callbacks = crate::indirect::far_callbacks(image, &plan.code, &visited);
+        let mut callbacks = crate::indirect::far_callbacks(image, &plan.code, &visited);
+        if let Some(ds) = crate::msc::dgroup(image) {
+            crate::msc::callbacks(image, ds, &plan.code, &visited, &mut callbacks);
+        }
         for (&site, targets) in &callbacks {
             for &addr in targets {
                 plan.indirect.entry(site).or_default().insert(linear(addr));
@@ -579,6 +618,26 @@ fn walk_from(
                 plan.indirect.entry(site).or_default().extend(targets);
             }
             plan.x87 = plan.code.values().any(crate::fpu::required);
+            for (at, (cs, installer)) in chains {
+                if ![0, 2, 4, 6, 11, 16, 18, 20, 25]
+                    .iter()
+                    .all(|n| plan.code.contains_key(&(installer + n)))
+                {
+                    return Err(format!("unreachable vector installer at {installer:#x}"));
+                }
+                for site in [installer + 6, installer + 11, at] {
+                    if plan.cs_at.get(&site) != Some(&BTreeSet::from([cs])) {
+                        return Err(format!("saved vector at {site:#x} reached with a CS alias"));
+                    }
+                    let i = plan
+                        .code
+                        .get(&site)
+                        .ok_or("missing saved vector instruction")?;
+                    let body = crate::lower::lower(&crate::reloc::patch(image, i)?)
+                        .ok_or("invalid saved vector instruction")?;
+                    plan.seams.insert(site, body);
+                }
+            }
             // Polling also paces and presents frames.
             plan.irq |= crate::vga::hooks_memory(&plan.code);
             // It also continues sounds started through the built-in driver.
