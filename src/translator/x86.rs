@@ -149,6 +149,7 @@ opcodes! {
     Movsx => X86_INS_MOVSX "movsx", Movzx => X86_INS_MOVZX "movzx",
     Mul => X86_INS_MUL "mul", Neg => X86_INS_NEG "neg", Nop => X86_INS_NOP "nop",
     Not => X86_INS_NOT "not", Or => X86_INS_OR "or", Out => X86_INS_OUT "out",
+    Outsb => X86_INS_OUTSB "outsb",
     Pop => X86_INS_POP "pop", Popaw => X86_INS_POPAW "popaw", Popf => X86_INS_POPF "popf",
     Popal => X86_INS_POPAL "popal", Popfd => X86_INS_POPFD "popfd",
     Pushal => X86_INS_PUSHAL "pushal", Pushfd => X86_INS_PUSHFD "pushfd",
@@ -234,7 +235,7 @@ impl Opcode {
         use Opcode::*;
         matches!(
             self,
-            Movsb | Movsw | Movsd | Stosb | Stosw | Stosd | Lodsb | Lodsw | Lodsd
+            Movsb | Movsw | Movsd | Stosb | Stosw | Stosd | Lodsb | Lodsw | Lodsd | Outsb
         ) || self.compares()
     }
 

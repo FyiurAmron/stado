@@ -216,6 +216,8 @@ mod tests {
             (&[0x36, 0xf2, 0xa7], "str_cmpsw(SS, 2)"),
             (&[0xf2, 0xae], "str_scasb(DS, 2)"),
             (&[0xf3, 0xab], "str_stosw(DS, 1)"),
+            (&[0x6e], "str_outsb(DS, 0)"),
+            (&[0xf3, 0x2e, 0x6e], "str_outsb(CS, 1)"),
             (&[0x26, 0xd7], "GetMemB(ES,"),
         ] {
             assert!(emit(bytes).unwrap().contains(code));

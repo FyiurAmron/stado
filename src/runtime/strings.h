@@ -107,6 +107,16 @@ static inline void string_cmps(int seg, int rep, unsigned width)
     string_compare(seg, rep, width, 0);
 }
 
+static inline void str_outsb(int seg, int rep)
+{
+    if (rep && !wregs[CX])
+        return;
+    do {
+        port_out(wregs[DX], GetMemB(seg, wregs[SI]));
+        wregs[SI] += DF ? -1 : 1;
+    } while (rep && --wregs[CX]);
+}
+
 static inline void string_scas(int seg, int rep, unsigned width)
 {
     string_compare(seg, rep, width, 1);

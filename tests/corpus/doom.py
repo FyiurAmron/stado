@@ -183,7 +183,7 @@ def compare(stado, exe, stub, expected, patches, seen):
             raise ValueError(f"outer MZ: exit {proc.returncode}, {proc.stderr!r}")
     if (not outer or not outer[0].startswith("stado: static verification failed")
             or [line for line in outer[1:] if not line.startswith(" ")] != [
-                "dynamic code (8):", "unresolved indirect (25):", "unsupported instruction (56):"]):
+                "dynamic code (8):", "unresolved indirect (25):", "unsupported instruction (55):"]):
         raise ValueError(f"unexpected outer MZ diagnostics: {outer!r}")
     print("stado matched the LE layout, fixup counts and direct walk.")
     print("Outer MZ verification diagnostics:")

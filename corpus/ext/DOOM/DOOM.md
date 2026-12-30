@@ -87,7 +87,7 @@ offset `0xf` held `0xe002` for target 2:2. CS was `0170`, DS and SS were
 `--stado` compares the LE layout, fixup counts and direct walk with an
 independent Python probe. Truncating the EXE to its 62,116-byte outer MZ
 still gives the loader's 8 dynamic code sites, 25 unresolved indirect
-transfers and 56 unsupported instructions.
+transfers and 55 unsupported instructions.
 
 ## Native translation
 
