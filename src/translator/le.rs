@@ -7,6 +7,7 @@ use std::ops::Range;
 
 mod discover;
 mod fixup;
+mod indirect;
 mod lower;
 mod native;
 

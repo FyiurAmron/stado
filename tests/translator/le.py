@@ -36,6 +36,8 @@ start:
     je bad_return
     cmp al, 'w'
     je bad_write
+    cmp al, 'c'
+    je bad_call
     cmp al, 's'
     je bad_selector
     cmp byte ptr es:[0x80], 3
@@ -85,7 +87,26 @@ sum:
     call double
     cmp eax, 84
     jne failure
+    and eax, 1
+    cmp eax, 1
+    ja failure
+dispatch:
+    jmp dword ptr cs:[eax*4 + table]
+table:
+    .long cases
+    .long failure
+cases:
+    add eax, 17
+    cmp eax, 17
+    jne failure
     cmp dword ptr [ebp + 0x25000], 0
+    jne failure
+
+    mov ecx, offset increment
+    push ecx
+    call dword ptr [esp]
+    pop ecx
+    cmp eax, 18
     jne failure
 
     lea edx, [ebp + 0x20000]
@@ -104,6 +125,10 @@ bad_write:
     mov edi, {BIAS + CODE}
     mov byte ptr [edi], 0
     jmp failure
+bad_call:
+    push 0x111
+    call dword ptr [esp]
+    jmp failure
 bad_selector:
     xor eax, eax
     mov ds, ax
@@ -119,6 +144,11 @@ double:
     add eax, eax
     leave
     ret 4
+increment:
+    push ecx
+    inc eax
+    pop ecx
+    ret
 """
 
 
@@ -203,15 +233,16 @@ def main():
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if (proc.returncode, proc.stdout) != (status, output):
                 raise SystemExit(f"{arg}: exit {proc.returncode}, {proc.stdout!r}, {proc.stderr!r}")
-        print(f"LE native {args.backend}: selectors and file I/O OK")
+        print(f"LE native {args.backend}: selectors, file I/O, switch and callback OK")
         for arg, reason in [
                 ("r", b"unknown LE return"),
                 ("w", b"LE object access denied"),
+                ("c", b"unknown LE indirect destination"),
                 ("s", b"LE selector limit")]:
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if proc.returncode != 125 or reason not in proc.stderr:
                 raise SystemExit(f"unsafe LE execution: {arg}: exit {proc.returncode}, {proc.stderr!r}")
-        print("LE runtime: refused invalid memory and return addresses")
+        print("LE runtime: refused invalid memory, callback and return addresses")
 
         target = Path(os.environ.get("CARGO_TARGET_DIR") or "build/cargo")
         stado = ROOT / target / "debug/stado"
@@ -223,6 +254,8 @@ def main():
                 ("iretl", b"unsupported iret"),
                 ("int $0x21", b"unproven DOS termination"),
                 ("mov $0x4c00, %eax; int $0x31", b"unproven DOS termination"),
+                (PROGRAM.replace("and eax, 1", "je dispatch"), b"unresolved indirect jmp"),
+                (PROGRAM.replace("call dword ptr [esp]", "call ecx"), b"unresolved indirect call"),
                 ("int $0xfe; mov $0x4c00, %eax; int $0x21", b"unsupported int")]:
             exe.write_bytes(assemble(work, source + "\n"))
             proc = subprocess.run([stado, exe, out], capture_output=True, timeout=10)

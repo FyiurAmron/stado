@@ -1,6 +1,6 @@
-//! Verify the reachable flat graph before writing any C. Restrict near
-//! returns to CALL continuations.
-use super::{discover, lower, Image, EXECUTE, WRITE};
+//! Verify the reachable flat graph before writing any C. Restrict computed
+//! transfers to proven destinations, and near returns to CALL continuations.
+use super::{discover, indirect, lower, Image, EXECUTE, WRITE};
 use crate::{emit, Insn, Op, Opcode, Reg};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -30,6 +30,47 @@ fn proves_exit(walk: &discover::Walk, at: usize) -> bool {
         [Op::Reg(Reg::AX | Reg::EAX), Op::Imm(n)] => n & 0xff00 == 0x4c00,
         _ => false,
     }
+}
+
+fn transfer(
+    i: &Insn,
+    destinations: &BTreeSet<usize>,
+    walk: &discover::Walk,
+) -> Result<String, String> {
+    let plan = &walk.plan;
+    if destinations.is_empty() || i.prefixes.lock || i.prefixes.repeat != crate::Repeat::None {
+        return Err(format!("invalid LE indirect edge at {:#x}", i.at));
+    }
+    let target = crate::i386::read(&i.ops[0]).ok_or("unsupported indirect LE operand")?;
+    let mut body = String::new();
+    if let (Op::Mem32 { disp, .. }, Some(size)) = (&i.ops[0], walk.table_sizes.get(&i.at)) {
+        let address = crate::operand::address(&i.ops[0]).ok_or("invalid LE table address")?;
+        writeln!(
+            body,
+            "uint32_t slot = {address} - {disp}u;\n    if ((slot & 3) || slot >= {size}u) \
+            tpc_trap(\"LE table offset outside verified range\", slot);"
+        )
+        .unwrap();
+    }
+    writeln!(body, "    uint32_t target = {target};").unwrap();
+    if i.opcode == Opcode::Call {
+        writeln!(body, "    pm_push({}u, 4);", i.at + i.bytes.len()).unwrap();
+    }
+    if destinations == &walk.callbacks && destinations.len() > 1 {
+        body.push_str("    pm_eip = target; __attribute__((musttail)) return pm_callback();");
+        return Ok(body);
+    }
+    body.push_str("    switch (target) {\n");
+    for &dest in destinations {
+        if !plan.roots.contains(&dest) || !plan.code.contains_key(&dest) {
+            return Err(format!("open LE indirect edge at {:#x}", i.at));
+        }
+        writeln!(body, "    case {dest}u: {{").unwrap();
+        emit::jump(&mut body, &plan.roots, dest);
+        body.push_str("    }\n");
+    }
+    body.push_str("    default: tpc_trap(\"unknown LE indirect destination\", target);\n    }");
+    Ok(body)
 }
 
 fn verify(
@@ -69,7 +110,14 @@ fn verify(
             return Err(format!("open LE control flow at {:#x}", i.at));
         }
         if i.targets.is_empty() && (i.opcode.is_call() || i.opcode.is_jump()) {
-            errors.push(format!("unresolved indirect {} at {:#x}", i.opcode, i.at));
+            if let Some(destinations) = plan.indirect.get(&i.at) {
+                if !destinations.is_subset(&plan.roots) {
+                    return Err(format!("open LE callback at {:#x}", i.at));
+                }
+                bodies.insert(i.at, transfer(i, destinations, walk)?);
+            } else {
+                errors.push(format!("unresolved indirect {} at {:#x}", i.opcode, i.at));
+            }
             continue;
         }
         if i.targets.len() != usize::from(edge) {
@@ -129,6 +177,8 @@ fn block(
         emit::jump(out, starts, next);
     } else if let [dest] = last.targets[..] {
         emit::jump(out, starts, dest);
+    } else if last.opcode.is_call() || last.opcode.is_jump() {
+        // The per-site switch emitted by transfer() has no fallthrough.
     } else if last.fallthrough {
         emit::jump(out, starts, next);
     } else if last.opcode == Opcode::Ret {
@@ -180,9 +230,18 @@ impl Image<'_> {
     }
 
     pub(crate) fn generate(mut self, exe: &Path, out: &Path) -> Result<(), String> {
-        let summary = self.summary(&discover::walk(&self)?);
+        let mut summary = self.summary(&discover::walk(&self)?);
         self.reserve_low_memory()?;
-        let walk = discover::walk(&self)?;
+        let mut walk = discover::walk(&self)?;
+        indirect::expand(&self, &mut walk)?;
+        let unresolved = |sites: &[u32]| {
+            sites
+                .iter()
+                .filter(|&&pc| !walk.plan.indirect.contains_key(&(pc as usize)))
+                .count()
+        };
+        write!(summary, "\nexpanded graph: {} instructions, {} resolved transfers, {} unresolved calls, {} unresolved jumps",
+            walk.plan.code.len(), walk.plan.indirect.len(), unresolved(&walk.calls), unresolved(&walk.jumps)).unwrap();
         let bodies = verify(&self, &walk, &summary)?;
         let dir = exe.parent().ok_or("missing LE executable directory")?;
         let name = crate::linked::dos_name(exe)?;
@@ -212,7 +271,8 @@ impl Image<'_> {
                 i.opcode
             )
             .unwrap();
-            for (n, target) in i.targets.iter().enumerate() {
+            let extra = walk.plan.indirect.get(&i.at).into_iter().flatten();
+            for (n, target) in i.targets.iter().chain(extra).enumerate() {
                 if n != 0 {
                     manifest.push(',');
                 }
@@ -220,13 +280,23 @@ impl Image<'_> {
             }
             manifest.push('\n');
         }
-        dispatch.push_str("\nvoid pm_return(void)\n{\n    switch (pm_eip) {\n");
-        for &at in continuations.intersection(&walk.plan.roots) {
-            writeln!(dispatch, "    case {at}u: {{").unwrap();
-            emit::jump(&mut dispatch, &starts, at);
-            dispatch.push_str("    }\n");
+        for (name, sites) in [("return", &continuations), ("callback", &walk.callbacks)] {
+            writeln!(
+                dispatch,
+                "\nvoid pm_{name}(void)\n{{\n    switch (pm_eip) {{"
+            )
+            .unwrap();
+            for &at in sites.intersection(&walk.plan.roots) {
+                writeln!(dispatch, "    case {at}u: {{").unwrap();
+                emit::jump(&mut dispatch, &starts, at);
+                dispatch.push_str("    }\n");
+            }
+            writeln!(
+                dispatch,
+                "    default: tpc_trap(\"unknown LE {name}\", pm_eip);\n    }}\n}}\n"
+            )
+            .unwrap();
         }
-        dispatch.push_str("    default: tpc_trap(\"unknown LE return\", pm_eip);\n    }\n}\n\n");
         // DOS/4GW enters with a reserved 32-byte frame below the declared top.
         writeln!(
             dispatch,

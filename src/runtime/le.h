@@ -22,6 +22,7 @@ extern const char pm_name[16];
 extern uint32_t pm_eip;
 void pm_start(uint32_t stack);
 void pm_return(void);
+void pm_callback(void);
 void pm_interrupt(unsigned n);
 void pm_dos(void);
 void pm_bios(uint8_t n);

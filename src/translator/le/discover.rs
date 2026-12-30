@@ -5,7 +5,7 @@ use crate::{Insn, Op, Plan, Reg, Size};
 use capstone::arch::x86::{ArchMode, X86Insn, X86Operand, X86OperandType};
 use capstone::prelude::*;
 use capstone::InsnGroupType::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Walk {
@@ -13,6 +13,8 @@ pub(super) struct Walk {
     pub calls: Vec<u32>,
     pub jumps: Vec<u32>,
     pub interrupts: BTreeMap<u8, usize>,
+    pub table_sizes: BTreeMap<usize, u32>,
+    pub callbacks: BTreeSet<usize>,
 }
 
 fn operand(op: X86Operand) -> Result<Op, String> {
