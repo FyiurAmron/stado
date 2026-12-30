@@ -40,6 +40,8 @@ start:
     je bad_call
     cmp al, 's'
     je bad_selector
+    cmp al, 'm'
+    je bad_frame
     cmp byte ptr es:[0x80], 3
     jne failure
     mov eax, ds
@@ -55,6 +57,50 @@ start:
     cmp edi, ebp
     jne failure
     cmp byte ptr es:[edi], 'I'
+    jne failure
+
+    lea edi, [ebp + 256]
+    mov dword ptr [edi + 28], 0x123453c1
+    mov eax, 0x0300
+    mov ebx, 0x33
+    xor ecx, ecx
+    int 0x31
+    jc failure
+    cmp eax, 0x0300
+    jne failure
+    cmp ebx, 0x33
+    jne failure
+    cmp dword ptr [edi + 28], 0x123453c1
+    jne failure
+    # Compare a simulated reset with a direct driver call. The console
+    # backend has no driver; interactive SDL3 reports a three-button mouse.
+    xor eax, eax
+    xor ebx, ebx
+    int 0x33
+    mov [edi + 64], ax
+    mov [edi + 66], bx
+    mov dword ptr [edi + 28], 0x43210000
+    mov dword ptr [edi + 16], 0x12340000
+    mov eax, 0x0300
+    mov ebx, 0x33
+    int 0x31
+    jc failure
+    cmp ebx, 0x33
+    jne failure
+    mov dx, [edi + 64]
+    cmp [edi + 28], dx
+    jne failure
+    mov dx, [edi + 66]
+    cmp [edi + 16], dx
+    jne failure
+    cmp word ptr [edi + 30], 0x4321
+    jne failure
+    cmp word ptr [edi + 18], 0x1234
+    jne failure
+    inc ecx
+    int 0x31
+    jnc failure
+    cmp ax, 0x8021
     jne failure
 
     mov edx, ebp
@@ -113,6 +159,56 @@ field = .-4
     cmp eax, 18
     jne failure
 
+    lea edi, [ebp + 192]
+    mov eax, 0x0500
+    int 0x31
+    jc failure
+    cmp dword ptr [edi], 0x20010
+    jb failure
+    mov eax, 0x0100
+    mov ebx, 8
+    int 0x31
+    jc failure
+    movzx esi, ax
+    shl esi, 4
+    mov es, dx
+    mov byte ptr es:[127], 63
+    cmp byte ptr [esi+127], 63
+    jne failure
+    push ds
+    pop es
+    mov eax, 0x0101
+    int 0x31
+    jc failure
+
+    mov eax, 0x0501
+    mov ebx, 1
+    mov ecx, 16
+    int 0x31
+    jc failure
+    shl ebx, 16
+    mov bx, cx
+    mov dword ptr [ebx + 0x10000], 12345
+    mov eax, 0x0503
+    mov ebx, 2
+    mov ecx, 16
+    int 0x31
+    jc failure
+    shl ebx, 16
+    mov bx, cx
+    cmp dword ptr [ebx + 0x10000], 12345
+    jne failure
+    cmp dword ptr [ebx + 0x20000], 0
+    jne failure
+    mov eax, 0x0503
+    mov ebx, -1
+    mov ecx, -1
+    int 0x31
+    jnc failure
+    mov eax, 0x0502
+    int 0x31
+    jc failure
+
     lea edx, [ebp + 0x20000]
     mov ecx, 3
     mov ebx, 1
@@ -138,6 +234,12 @@ bad_selector:
     mov ds, ax
     mov eax, [eax]
     jmp failure
+bad_frame:
+    mov eax, 0x0300
+    mov ebx, 0x33
+    xor ecx, ecx
+    mov edi, 207
+    int 0x31
 failure:
     mov eax, 0x4c01
     int 0x21
@@ -239,12 +341,13 @@ def main():
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if (proc.returncode, proc.stdout) != (status, output):
                 raise SystemExit(f"{arg}: exit {proc.returncode}, {proc.stdout!r}, {proc.stderr!r}")
-        print(f"LE native {args.backend}: selectors, file I/O, switch and callback OK")
+        print(f"LE native {args.backend}: selectors, file I/O, DPMI, switch and callback OK")
         for arg, reason in [
                 ("r", b"unknown LE return"),
                 ("w", b"LE object access denied"),
                 ("c", b"unknown LE indirect destination"),
-                ("s", b"LE selector limit")]:
+                ("s", b"LE selector limit"),
+                ("m", b"LE selector limit")]:
             proc = subprocess.run([runner, arg], cwd=work, capture_output=True, timeout=10)
             if proc.returncode != 125 or reason not in proc.stderr:
                 raise SystemExit(f"unsafe LE execution: {arg}: exit {proc.returncode}, {proc.stderr!r}")

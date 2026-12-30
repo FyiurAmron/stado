@@ -107,7 +107,7 @@ pub(super) fn lower(i: &Insn) -> Option<String> {
             };
             format!("pm_eip = pm_pop(4); set32(SP, reg32(SP) + {pop}u);")
         }
-        (Int, [Op::Imm(n @ (0x10 | 0x1a | 0x21 | 0x33))]) => format!("pm_interrupt({n});"),
+        (Int, [Op::Imm(n @ (0x10 | 0x1a | 0x21 | 0x31 | 0x33))]) => format!("pm_interrupt({n});"),
         (Push, [src]) => format!("pm_push({}, {width});", i386::read(src)?),
         (Pop, [dst]) => {
             // POP [ESP+...] addresses memory after the stack increment.
