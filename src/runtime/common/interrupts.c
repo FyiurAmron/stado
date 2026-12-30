@@ -14,7 +14,7 @@ static uint8_t slave_mask = 0xff;
 #define DELIVER(n) dos_interrupt(n)
 #endif
 
-static uint8_t pic_mask, scan;
+static uint8_t pic_mask, scan, timer_in_service;
 static uint16_t pit_latch, timer;
 static int pit_high, pit_read_high, latched;
 static uint64_t tick; /* due time of the next one */
@@ -44,6 +44,10 @@ int service_irq(void)
     irq_budget = 256;
     handling = 0;
     uint64_t ns = clock_ns();
+    /* A timer handler can enable interrupts before chaining to the BIOS.
+       IRQ0 remains in service until the master PIC gets its EOI. */
+    if (timer_in_service)
+        return 0;
     /* The default INT 8 only counts ticks, done below, and calls INT 1Ch. */
     int vector = HOOKED(8) ? 8 : HOOKED(0x1c) ? 0x1c : 0;
     speaker_advance(vector && tick < ns ? tick : ns);
@@ -83,6 +87,7 @@ int service_irq(void)
             handling = ns;
             tick = ns + period;
         }
+        timer_in_service = vector == 8;
         DELIVER(vector);
         return 1;
     }
@@ -166,7 +171,11 @@ void port_out(uint16_t port, uint8_t value)
         return;
     }
     switch (port) {
-    case 0x20: case 0xf0: case 0xf1: return; /* EOI, coprocessor reset */
+    case 0x20:
+        if (value == 0x20 || value == 0x60)
+            timer_in_service = 0;
+        return;
+    case 0xf0: case 0xf1: return; /* coprocessor reset */
     case 0x21: pic_mask = value; return;
 #ifdef STADO_LE
     case 0xa0: return;

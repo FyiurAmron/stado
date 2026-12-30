@@ -710,7 +710,10 @@ static void cone(int pulses)
             port_out(0x61, bit << 1);
         }
         ++n;
+        /* Enabling interrupts alone cannot release IRQ0. */
         IF = 1;
+        assert(!service_irq());
+        port_out(0x20, n & 1 ? 0x20 : 0x60);
         wregs[SP] = sp;
     }
     port_out(0x61, 0);
