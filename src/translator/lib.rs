@@ -24,6 +24,7 @@ pub mod model;
 mod msc;
 mod mz;
 mod operand;
+mod overlays;
 mod pointers;
 pub mod reloc;
 pub mod seam;
@@ -69,11 +70,20 @@ fn generate_mz(
     out: &Path,
     prefix: &str,
 ) -> Result<linked::Metadata, String> {
-    let mz::Executable { image, ss, sp } = mz::parse(data)?;
-    let loaded = reloc::relocate(&image)?;
-    let mut plan = discover::discover(&image)?;
+    let program = mz::parse(data)?;
+    let loaded = reloc::relocate(&program.image)?;
+    let mut plan = discover::executable(&program)?;
+    let (ss, sp) = (program.ss, program.sp);
+    let image = if let Some(link) = &plan.link {
+        overlays::combined(&program, link)
+    } else {
+        program.image.clone()
+    };
     seam::analyze(&image, &mut plan)?;
-    verify::verify(&image, &plan)?;
+    verify::executable(&program, &image, &plan)?;
+    if plan.link.is_some() {
+        return Err("unsupported Microsoft LINK overlay dispatch".into());
+    }
 
     let dir = exe.parent().ok_or("missing compiler directory")?;
     let source = image_source(&image, &loaded, ss, sp, dir);

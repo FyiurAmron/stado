@@ -15,6 +15,7 @@ pub struct Slice {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Service {
     Interrupt { vector: u8, ah: Slice },
+    Link { number: u8, ip: u16 },
     BiosTicks,
     CrtPoll,
 }
@@ -46,6 +47,7 @@ impl<'a> Graph<'a> {
             let extra = plan.indirect.get(&i.at).into_iter().flatten();
             let targets = i.targets.iter().chain(extra);
             match i.opcode {
+                Opcode::Int if crate::discover::link_call(i).is_some() => entries.extend(targets),
                 Opcode::Call | Opcode::Lcall => entries.extend(targets),
                 Opcode::Ret | Opcode::Retf | Opcode::Iret => {}
                 _ => {
@@ -369,6 +371,15 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
     let mut sites = Vec::new();
     for i in plan.code.values() {
         let service = match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Int, _) if crate::discover::link_call(i).is_some() => {
+                let (number, ip) = crate::discover::link_call(i).unwrap();
+                let link = plan.link.as_ref().ok_or("missing LINK overlay layout")?;
+                let target = link.modules.get(&number).ok_or("missing LINK overlay")?;
+                if i.targets != [target.start + usize::from(ip)] || relocated(image, i) {
+                    return Err(format!("invalid LINK call at {:#x}", i.at));
+                }
+                Service::Link { number, ip }
+            }
             (Opcode::Int | Opcode::Int3, ops) => {
                 let vector = match ops {
                     [Op::Imm(n)] => u8::try_from(*n).ok(),
@@ -546,6 +557,7 @@ pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
     }
     for site in sites(image, plan)? {
         let body = match site.service {
+            Service::Link { number, ip } => format!("tpc_link_call({number}, {ip});"),
             Service::Interrupt { vector, ah } => {
                 // Route the actual register value, including retry paths
                 // through a call whose preserved registers are unknown.

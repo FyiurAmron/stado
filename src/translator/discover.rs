@@ -17,22 +17,30 @@ pub(crate) fn linear((seg, ip): Address) -> usize {
 /// The decoder, for passes that must probe bytes outside the graph.
 pub(crate) struct Decoder {
     cs: Capstone,
+    link: bool,
 }
 
 impl Decoder {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new(link: bool) -> Result<Self, String> {
         let cs = Capstone::new()
             .x86()
             .mode(ArchMode::Mode16)
             .detail(true)
             .build()
             .map_err(|e| format!("Capstone x86/16 decoder: {e}"))?;
-        Ok(Self { cs })
+        Ok(Self { cs, link })
     }
 
     pub(crate) fn decode(&self, data: &[u8], at: usize) -> Option<Insn> {
-        decode(&self.cs, data, at)
+        let mut i = decode(&self.cs, data, at)?;
+        // Microsoft LINK's handler consumes a byte and a little-endian word
+        // from the saved return address. Only do this for numbered MZ overlays.
+        if self.link && i.bytes == [0xcd, 0x3f] {
+            i.bytes.extend_from_slice(data.get(at + 2..at + 5)?);
+        }
+        Some(i)
     }
+
     /// Probe a short run of ordinary 16-bit instructions outside the graph.
     pub(crate) fn sequence<const N: usize>(&self, data: &[u8], mut at: usize) -> Option<[Insn; N]> {
         let mut run = Vec::with_capacity(N);
@@ -47,6 +55,14 @@ impl Decoder {
         run.try_into().ok()
     }
 }
+
+pub(crate) fn link_call(i: &Insn) -> Option<(u8, u16)> {
+    let &[0xcd, 0x3f, number, lo, hi] = i.bytes.as_slice() else {
+        return None;
+    };
+    Some((number, u16::from_le_bytes([lo, hi])))
+}
+
 fn in_segment(seg: u16, at: usize) -> Option<Address> {
     let ip = at.checked_sub(linear((seg, 0)))?;
     Some((seg, ip.try_into().ok()?))
@@ -334,7 +350,41 @@ fn undecodable_entries(image: &Image, code: &Code) -> Vec<usize> {
 }
 
 pub fn discover(image: &Image) -> Result<Plan, String> {
-    walk(image, crate::indirect::resolve)
+    walk(image, false, crate::indirect::resolve)
+}
+
+pub(crate) fn check_link_call(
+    exe: &crate::mz::Executable,
+    relocs: &BTreeSet<usize>,
+    at: usize,
+    (number, ip): (u8, u16),
+) -> Result<(), String> {
+    if relocs.range(at.saturating_sub(1)..at + 5).next().is_some() {
+        return Err(format!("relocated LINK overlay call at {at:#x}"));
+    }
+    let overlay = exe
+        .overlays
+        .get(&number)
+        .ok_or_else(|| format!("INT 3Fh at {at:#x} references missing LINK overlay {number}"))?;
+    if usize::from(ip) >= overlay.code.len() {
+        return Err(format!(
+            "INT 3Fh at {at:#x}: offset {ip:#x} outside LINK overlay {number}"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn executable(exe: &crate::mz::Executable) -> Result<Plan, String> {
+    if exe.overlays.is_empty() {
+        return discover(&exe.image);
+    }
+    crate::overlays::discover(exe)
+}
+
+pub(crate) fn overlay(image: &Image, frame: u16, roots: &BTreeSet<u16>) -> Result<Plan, String> {
+    let entries = roots.iter().map(|&ip| (0, ip)).collect();
+    let (plan, error) = walk_from(image, true, Some(frame), crate::indirect::resolve, entries)?;
+    error.map_or(Ok(plan), Err)
 }
 
 // _exit(status) calls doexit(status,0,1). Its no-return path passes the
@@ -390,11 +440,23 @@ fn borland_abort(image: &Image, at: usize, entry: usize) -> bool {
 
 fn walk(
     image: &Image,
+    link: bool,
     resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
+) -> Result<Plan, String> {
+    walk_with_roots(image, link, resolve, &BTreeSet::new())
+}
+
+pub(crate) fn walk_with_roots(
+    image: &Image,
+    link: bool,
+    resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
+    extra: &BTreeSet<Address>,
 ) -> Result<Plan, String> {
     let mut rejected = BTreeSet::new();
     loop {
-        let (plan, error) = walk_from(image, &resolve, entries(image, &rejected))?;
+        let mut roots = entries(image, &rejected);
+        roots.extend(extra);
+        let (plan, error) = walk_from(image, link, None, &resolve, roots)?;
         let count = rejected.len();
         rejected.extend(false_entries(image, &plan.code));
         if error.is_some() {
@@ -410,12 +472,13 @@ fn walk(
 // only the rest of the graph can disprove. Return the first such error.
 fn walk_from(
     image: &Image,
+    link: bool,
+    frame: Option<u16>,
     resolve: impl Fn(&Image, &Code, &BTreeSet<Address>) -> Targets,
     entries: BTreeSet<Address>,
 ) -> Result<(Plan, Option<String>), String> {
     let mut error = None;
-    let decoder = Decoder::new()?;
-    let cs = &decoder.cs;
+    let decoder = Decoder::new(link)?;
     let mut plan = Plan::default();
     let mut pending: Vec<_> = entries.into_iter().collect();
     plan.roots.extend(pending.iter().copied().map(linear));
@@ -437,6 +500,10 @@ fn walk_from(
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
                     let Some(mut i) = decoder.decode(&image.code, at) else {
+                        if link && image.code[at..].starts_with(&[0xcd, 0x3f]) {
+                            error.get_or_insert(format!("truncated LINK overlay call at {at:#x}"));
+                            continue;
+                        }
                         error.get_or_insert(format!(
                             "invalid instruction at {seg:04x}:{ip:04x} ({at:x})"
                         ));
@@ -444,7 +511,7 @@ fn walk_from(
                     };
                     if i.bytes == [0xea, 0, 0, 0, 0] {
                         if let Some(installer) = vectors::chain(image, seg, ip) {
-                            chains.insert(at, (seg, installer));
+                            chains.insert(at, (usize::from(seg), installer));
                             i.ops = vec![Op::Mem {
                                 seg: Reg::CS,
                                 base: Reg::Absent,
@@ -461,10 +528,25 @@ fn walk_from(
                 .iter()
                 .any(|op| matches!(op, Op::Mem { seg: Reg::CS, .. }))
             {
-                plan.cs_at.entry(at).or_default().insert(seg);
+                plan.cs_at.entry(at).or_default().insert(usize::from(seg));
+            }
+            let overlay_call = link && link_call(i).is_some();
+            if overlay_call && ip.checked_add(5).is_none() {
+                error.get_or_insert(format!(
+                    "unsupported LINK overlay call wrapping IP at {at:#x}"
+                ));
+                continue;
             }
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
-            if let Some(target) = direct(i, next) {
+            // Overlay discovery uses local offsets. Far edges leaving this
+            // frame become resident roots in the enclosing fixed point.
+            let target = direct(i, next).and_then(|target| match frame {
+                Some(frame) if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp) => {
+                    (target.0 == frame).then_some((0, target.1))
+                }
+                _ => Some(target),
+            });
+            if let Some(target) = target {
                 if let Some((vector, handler)) = vectors::installs(&decoder, image, i, seg, target)
                 {
                     plan.irq |= vectors::irq(vector);
@@ -517,7 +599,7 @@ fn walk_from(
                 }
                 if i.opcode == Opcode::Lcall
                     && image.relocs.contains(&(at + i.bytes.len() - 2))
-                    && pascal_exit(cs, image, target)
+                    && pascal_exit(&decoder.cs, image, target)
                 {
                     i.fallthrough = false;
                 }
@@ -527,7 +609,7 @@ fn walk_from(
                 pending.push(target);
             }
             if i.fallthrough {
-                if i.opcode.is_call() {
+                if i.opcode.is_call() || overlay_call {
                     plan.roots.insert(linear(next));
                 }
                 pending.push(next);
@@ -661,7 +743,7 @@ mod tests {
     }
 
     fn direct_only(img: &Image) -> Plan {
-        walk(img, |_, _, _| Targets::new()).unwrap()
+        walk(img, false, |_, _, _| Targets::new()).unwrap()
     }
 
     #[test]
@@ -703,6 +785,30 @@ mod tests {
         assert_eq!(p.code[&2].opcode, Opcode::Fldcw);
         assert_eq!(p.code[&6].targets, [12]);
         assert_eq!(p.code[&10].targets, [13]);
+    }
+
+    #[test]
+    fn link_calls_skip_inline_arguments_only_in_overlay_programs() {
+        // The MOV immediate and the bytes after RET are not call sites.
+        let img = image(&[
+            0xb8, 0xcd, 0x3f, 0xcd, 0x3f, 0x90, 0x90, 0x90, 0xc3, 0xcd, 0x3f,
+        ]);
+        assert_eq!(direct_only(&img).code[&3].bytes.len(), 2);
+        let plan = walk(&img, true, |_, _, _| Targets::new()).unwrap();
+        assert_eq!(link_call(&plan.code[&3]), Some((0x90, 0x9090)));
+        assert_eq!(plan.code.keys().copied().collect::<Vec<_>>(), [0, 3, 8]);
+        assert_eq!(plan.roots, BTreeSet::from([0, 8]));
+        let short = image(&[0xcd, 0x3f, 1, 0]);
+        assert!(walk(&short, true, |_, _, _| Targets::new())
+            .unwrap_err()
+            .contains("truncated LINK overlay call"));
+        let mut wrapped = image(&[]);
+        wrapped.ip = 0xfffc;
+        wrapped.code.resize(0xfffc, 0xc3);
+        wrapped.code.extend([0xcd, 0x3f, 1, 0, 0]);
+        assert!(walk(&wrapped, true, |_, _, _| Targets::new())
+            .unwrap_err()
+            .contains("wrapping IP"));
     }
 
     #[test]
@@ -800,7 +906,7 @@ mod tests {
     #[test]
     fn indirect_fixed_point_revisits_old_sites() {
         let img = image(&[0xff, 0xd0, 0xc3, 0, 0xff, 0xe3, 0, 0xc3, 0xc3]);
-        let p = walk(&img, |_, code, _| {
+        let p = walk(&img, false, |_, code, _| {
             let mut candidates = Targets::from([(0, BTreeSet::from([4]))]);
             if code.contains_key(&4) {
                 candidates.insert(4, BTreeSet::from([7]));
@@ -824,7 +930,10 @@ mod tests {
         img.code.resize(16, 0xc3);
         img.code.extend([0xeb, 0xfb]);
         img.code.resize(16 + 65536, 0xcb);
-        let p = walk(&img, |_, _, _| Targets::from([(0, BTreeSet::from([16]))])).unwrap();
+        let p = walk(&img, false, |_, _, _| {
+            Targets::from([(0, BTreeSet::from([16]))])
+        })
+        .unwrap();
         assert_eq!(p.code[&16].targets, [65549]);
         assert!(p.roots.contains(&5));
     }

@@ -1,4 +1,5 @@
-//! Offsets in the plan are linear byte offsets from the MZ load base.
+//! Resident offsets are linear byte offsets from the MZ load base. Numbered
+//! overlays get distinct ranges after the resident image, only in the compiler.
 
 use crate::Insn;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,13 +9,21 @@ pub const LOAD: u16 = PSP + 0x10;
 
 pub type Code = BTreeMap<usize, Insn>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub frame: u16,
+    pub resident: usize,
+    pub modules: BTreeMap<u8, std::ops::Range<usize>>,
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct Plan {
+    pub link: Option<Link>,
     pub irq: bool,
     /// The image computes with x87, so it needs a present coprocessor.
     pub x87: bool,
     /// All CS values observed at explicit CS-relative memory accesses.
-    pub cs_at: BTreeMap<usize, BTreeSet<u16>>,
+    pub cs_at: BTreeMap<usize, BTreeSet<usize>>,
     pub code: Code,
     /// Entry, computed destinations and call continuations.
     pub roots: BTreeSet<usize>,

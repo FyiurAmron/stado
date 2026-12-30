@@ -13,7 +13,7 @@ fn word(d: &[u8], at: usize) -> Option<u16> {
 pub(crate) fn dgroup(image: &Image) -> Option<usize> {
     use Reg::*;
     let d = &image.code;
-    let decoder = Decoder::new().ok()?;
+    let decoder = Decoder::new(false).ok()?;
     image.relocs.iter().find_map(|&p| {
         if *d.get(p.checked_sub(1)?)? != 0xbf || d.get(p + 17) != Some(&0xfa) {
             return None;
@@ -306,7 +306,10 @@ pub(crate) fn callbacks(
 // no fixup or direct store to the slot. Keep the indirect transfer itself.
 pub(crate) fn empty_hook(image: &Image, plan: &crate::Plan, i: &Insn) -> bool {
     let code = &plan.code;
-    let limit = image.code.len();
+    let limit = plan
+        .link
+        .as_ref()
+        .map_or(image.code.len(), |link| link.resident);
     if i.at >= limit
         || plan.roots.contains(&i.at)
         || code.values().any(|j| j.targets.contains(&i.at))

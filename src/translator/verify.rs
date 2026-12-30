@@ -52,11 +52,9 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
         }
         plan.cs_at.get(&i.at).is_none_or(|segments| {
             segments.iter().any(|&cs| {
-                let start = usize::from(cs) * 16 + *disp as u16 as usize;
+                let start = cs * 16 + *disp as u16 as usize;
                 let end = start + *width as usize;
-                plan.code
-                    .range(start.saturating_sub(14)..end)
-                    .any(|(&at, insn)| at + insn.bytes.len() > start)
+                unsafe_cs_store(plan, i.at, start, end)
             })
         })
     };
@@ -93,6 +91,36 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
     }
 }
 
+fn unsafe_cs_store(plan: &Plan, at: usize, start: usize, end: usize) -> bool {
+    let Some(link) = &plan.link else {
+        return overlaps_code(plan, start, end);
+    };
+    // A module-local store must stay within its module. Adjacent compiler
+    // ranges have no relation to the next bytes in guest memory.
+    if at >= link.resident {
+        let mut ranges = link.modules.values();
+        return ranges
+            .find(|r| r.contains(&at))
+            .is_none_or(|r| start < r.start || end > r.end || overlaps_code(plan, start, end));
+    }
+    // A resident store can also hit any of the instructions sharing the
+    // overlay window. Project its intersecting bytes into each block range.
+    let window = usize::from(link.frame) * 16;
+    end > link.resident
+        || overlaps_code(plan, start, end)
+        || link.modules.values().any(|span| {
+            let lo = start.max(window);
+            let hi = end.min(window + span.len());
+            lo < hi && overlaps_code(plan, span.start + lo - window, span.start + hi - window)
+        })
+}
+
+fn overlaps_code(plan: &Plan, start: usize, end: usize) -> bool {
+    plan.code
+        .range(start.saturating_sub(14)..end)
+        .any(|(&at, insn)| at + insn.bytes.len() > start)
+}
+
 fn check_edges(
     image: &Image,
     plan: &Plan,
@@ -103,7 +131,7 @@ fn check_edges(
 ) {
     let at = i.at;
     let name = i.opcode;
-    let call = name.is_call();
+    let call = name.is_call() || discover::link_call(i).is_some();
     let jump = name.is_jump();
     let conditional = name.conditional();
     let returns = name.is_return();
@@ -165,10 +193,35 @@ fn check_edges(
 }
 
 pub fn verify(image: &Image, plan: &Plan) -> Result<(), String> {
+    verify_plan(image, plan, discover::discover(image)?)
+}
+
+pub(crate) fn executable(
+    exe: &crate::mz::Executable,
+    image: &Image,
+    plan: &Plan,
+) -> Result<(), String> {
+    verify_plan(image, plan, discover::executable(exe)?)
+}
+
+fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Result<(), String> {
     let mut report = Report::default();
-    // Plan stores linear addresses only. Replay discovery with its original
-    // segment contexts, independently of any edits to the graph being checked.
-    let mut expected = discover::discover(image)?;
+    // Replay discovery with the original segment contexts, independently of
+    // any edits to the graph being checked.
+    if plan.link != expected.link {
+        return Err("LINK overlay layout differs from discovery".into());
+    }
+    if plan.link.is_some() {
+        if plan.cs_at != expected.cs_at || !plan.code.keys().eq(expected.code.keys()) {
+            return Err("LINK instruction set or CS contexts differ from discovery".into());
+        }
+        for &root in expected.roots.symmetric_difference(&plan.roots) {
+            report.add("invalid dispatch root", root, "differs from discovery");
+        }
+        if expected.indirect != plan.indirect {
+            return Err("invalid indirect targets: LINK graph differs from discovery".into());
+        }
+    }
     seam::analyze(image, &mut expected)?;
     if plan.irq != expected.irq {
         report.add(
