@@ -121,6 +121,9 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
         flags+=(-DSTADO_LE)
         extra+=(le.o)
     fi
+    if [[ -f gen/raster_clock.h ]] || compgen -G 'gen/joined_*/raster_clock.h' >/dev/null; then
+        flags+=(-DSTADO_RASTER_CLOCK)
+    fi
     # Include callback dispatch if any translated image can install a handler.
     if [[ -f gen/mouse_handlers.h ]] || compgen -G 'gen/joined_*/mouse_handlers.h' >/dev/null; then
         flags+=(-DSTADO_MOUSE_CALLBACKS)

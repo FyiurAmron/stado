@@ -18,7 +18,12 @@ void host_init(void)
 int host_clock(struct timespec *now)
 {
     FILETIME ft;
+#ifdef STADO_RASTER_CLOCK
+    /* A system tick can span an entire VGA frame and several IRQ0 periods. */
+    GetSystemTimePreciseAsFileTime(&ft);
+#else
     GetSystemTimeAsFileTime(&ft);
+#endif
     uint64_t ticks = (((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime)
                      - 116444736000000000ULL;
     now->tv_sec = ticks / 10000000;

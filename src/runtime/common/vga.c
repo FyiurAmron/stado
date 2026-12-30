@@ -294,6 +294,19 @@ static uint8_t input_status(void)
     static uint64_t reported;
     static uint16_t last_shape;
     uint64_t line = line_time(), now = clock_ns();
+#ifdef STADO_RASTER_CLOCK
+    /* With IRQs masked the driver measures work between retraces. Start
+       at the first poll, then count bus cycles and guest instructions.
+       Pace against the host, but keep clock granularity and SDL pauses
+       out of the measurement. Don't wait through a large clock rollback. */
+    if (!IF) {
+        if (!raster_ns)
+            raster_ns = now;
+        while (now < raster_ns && raster_ns - now < 1000000000)
+            now = clock_ns();
+        now = raster_ns;
+    }
+#endif
     unsigned total = vertical(6, 0, 5) + 2, start = vertical(0x10, 2, 7);
     unsigned shown = vertical(0x12, 1, 6) + 1;
     unsigned length = (vga.crtc[0x11] - start) & 15;

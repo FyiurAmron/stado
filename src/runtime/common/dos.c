@@ -137,7 +137,7 @@ static int key_wait(uint8_t n)
 #else
         sregs[CS] = 0;
         ip = AGAIN + n;
-        IF = 1;
+        set_if(1);
         interrupted = service_irq();
         if (interrupted)
             return 0;

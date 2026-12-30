@@ -16,6 +16,11 @@ static uint8_t slave_mask = 0xff;
 
 static uint8_t pic_mask, scan, timer_in_service;
 static uint16_t pit_latch, timer;
+#ifdef STADO_RASTER_CLOCK
+static int square_wave = 1;
+static uint64_t timer_origin;
+uint64_t raster_ns;
+#endif
 static int pit_high, pit_read_high, latched;
 static uint64_t tick; /* due time of the next one */
 static uint64_t handling; /* scheduled time of the last tick, until the next poll */
@@ -112,13 +117,39 @@ int keyboard_hooked(void)
     return scans && HOOKED(9);
 }
 
+#ifdef STADO_RASTER_CLOCK
+/* Programs latch channel 0 at successive retraces to measure the frame.
+   Keep the counter and raster on the same clock during that measurement. */
+static uint64_t pit_time(void)
+{
+    return raster_ns ? raster_ns : clock_ns();
+}
+#endif
+
 static uint16_t pit_count(void)
 {
+#ifdef STADO_RASTER_CLOCK
+    /* Mode 3 counts down twice per input cycle, reloading for each half
+       of the square wave. IRQ0 still fires once per complete period. */
+    uint64_t now = pit_time();
+    uint64_t ns = now > timer_origin ? now - timer_origin : 0;
+    uint64_t ticks = ns / 1000000000 * 1193182 + ns % 1000000000 * 1193182 / 1000000000;
+    unsigned divisor = timer ? timer : 65536;
+    unsigned phase = ticks % divisor;
+    if (square_wave) {
+        unsigned high = (divisor + 1) / 2;
+        if (phase >= high)
+            return (divisor & ~1u) - 2 * (phase - high);
+        return divisor - 2 * phase + ((divisor & 1) && phase);
+    }
+    return divisor - phase;
+#else
     if (!timer)
         return bios_timer();
     uint64_t ns = clock_ns();
     uint64_t ticks = ns / 1000000000 * 1193182 + ns % 1000000000 * 1193182 / 1000000000;
     return timer - ticks % timer;
+#endif
 }
 
 static int device_port(uint16_t port)
@@ -134,8 +165,17 @@ static int device_port(uint16_t port)
            port == 0x388 || port == 0x389;
 }
 
+static inline void bus_cycle(void)
+{
+#ifdef STADO_RASTER_CLOCK
+    if (raster_ns)
+        raster_ns += 500; /* four ISA clocks at 8 MHz */
+#endif
+}
+
 uint8_t port_in(uint16_t port)
 {
+    bus_cycle();
     if (device_port(port))
         return device_read(port);
     if (vga_port(port))
@@ -162,6 +202,7 @@ uint8_t port_in(uint16_t port)
 
 void port_out(uint16_t port, uint8_t value)
 {
+    bus_cycle();
     if (device_port(port)) {
         device_write(port, value);
         return;
@@ -185,19 +226,31 @@ void port_out(uint16_t port, uint8_t value)
         device_write(port, value);
         return;
     case 0x40:
-        if (pit_high)
+        if (pit_high) {
             timer = (timer & 255) | value << 8;
-        else
+#ifdef STADO_RASTER_CLOCK
+            timer_origin = pit_time();
+#endif
+        } else
             timer = value;
         pit_high = !pit_high;
         return;
     case 0x61: speaker_write(value); return;
     case 0x43:
         if (value == 0x36 || value == 0x34) {
+#ifdef STADO_RASTER_CLOCK
+            square_wave = value == 0x36;
+#endif
             pit_high = pit_read_high = latched = 0;
             return;
         }
         if (value == 0) {
+#ifdef STADO_RASTER_CLOCK
+            /* A masked delay calibration can start with a PIT latch
+               before the first VGA status read. */
+            if (!IF && !raster_ns)
+                raster_ns = clock_ns();
+#endif
             pit_latch = pit_count();
             latched = 1;
             pit_read_high = 0;

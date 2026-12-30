@@ -23,7 +23,11 @@ it always stays and waits. A shell's console is never closed.
 controller state. It covers write modes 0-3, read modes 0-1, latches, page
 flips, split screen and horizontal panning. Status port `3DAh` follows the
 programmed timing on the host clock. A retrace missed between two polls is
-reported once.
+reported once. For programs that poll VGA status with interrupts masked,
+the PIT and VGA use a shared clock during calibration, starting at the first
+channel 0 latch or VGA status read. It advances by 50 ns
+per translated instruction and 500 ns per port transfer. Enabling interrupts
+resumes host timing.
 
 Mode 13h is plain guest RAM. An image that loads sequencer or graphics
 controller ports, or a VBE mode set, as constants is translated with

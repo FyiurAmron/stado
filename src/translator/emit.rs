@@ -84,10 +84,14 @@ fn emit_block(
     plan: &Plan,
     starts: &BTreeSet<usize>,
     block: &[&Insn],
+    timed: bool,
 ) -> Result<(), String> {
     writeln!(out, "\nvoid b_{:x}(void)\n{{", block[0].at).unwrap();
     if plan.irq {
         out.push_str("    if (IF && !--irq_budget && service_irq()) { __attribute__((musttail)) return tpc_dispatch(); }\n");
+    }
+    if timed {
+        writeln!(out, "    raster_step({});", block.len()).unwrap();
     }
     let last = block.last().unwrap();
     // Calls have a discovery fallthrough (the return address), but their
@@ -351,10 +355,21 @@ pub(crate) fn emit_named(
     if plan.x87 {
         header.push_str(X87);
     }
+    // Only programs polling VGA status with interrupts masked need a
+    // reproducible instruction clock. Count resident and overlay code alike.
+    let timed = plan.code.values().any(|i| i.opcode == Opcode::Cli)
+        && plan.code.values().any(|i| i.bytes == [0xba, 0xda, 3])
+        && plan.code.values().any(|i| i.opcode == Opcode::In);
+    if timed {
+        write(
+            &out.join("raster_clock.h"),
+            "#define STADO_RASTER_CLOCK 1\n".into(),
+        )?;
+    }
     for (n, chunk) in chunks(&runs).enumerate() {
         let mut text = header.clone();
         for block in chunk {
-            emit_block(&mut text, image, plan, &starts, block)?;
+            emit_block(&mut text, image, plan, &starts, block, timed)?;
         }
         write(&out.join(format!("blocks_{n:04}.c")), text)?;
     }
@@ -395,7 +410,7 @@ mod tests {
         let starts = runs.iter().map(|b| b[0].at).collect();
         let mut text = String::new();
         for block in runs {
-            emit_block(&mut text, image, plan, &starts, &block).unwrap();
+            emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
     }

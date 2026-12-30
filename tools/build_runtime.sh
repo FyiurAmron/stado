@@ -17,7 +17,7 @@ export TMPDIR="$work"
 (
     cd "$work"
     # A reusable library can be linked with images that install mouse handlers.
-    flags+=(-DSTADO_MOUSE_CALLBACKS)
+    flags+=(-DSTADO_MOUSE_CALLBACKS -DSTADO_RASTER_CLOCK)
     build_runtime
 )
 mv "$work"/libstado-*.a "$3/"

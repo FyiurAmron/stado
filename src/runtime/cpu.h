@@ -205,11 +205,32 @@ static inline void set_status_byte(uint8_t flags)
     SF = flags >> 7;
 }
 
+#ifdef STADO_RASTER_CLOCK
+/* A masked VGA timing loop ends on STI or a flags restore that enables IRQs. */
+extern uint64_t raster_ns;
+
+/* Calibrate delay loops against a nominal 20 MIPS CPU. */
+static inline void raster_step(unsigned instructions)
+{
+    if (raster_ns)
+        raster_ns += 50 * instructions;
+}
+#endif
+
+static inline void set_if(int enabled)
+{
+    IF = enabled;
+#ifdef STADO_RASTER_CLOCK
+    if (IF)
+        raster_ns = 0;
+#endif
+}
+
 static inline void ExpandFlags(uint16_t flags)
 {
     set_status_byte((uint8_t)flags);
     TF = (flags >> 8) & 1;
-    IF = (flags >> 9) & 1;
+    set_if((flags >> 9) & 1);
     DF = (flags >> 10) & 1;
     OF = (flags >> 11) & 1;
 }
@@ -225,7 +246,7 @@ static inline void do_popf(void)
 
 static inline void i_lahf(void) { SetModRMRegB(32, (uint8_t)CompressFlags()); }
 static inline void i_sahf(void) { set_status_byte(GetModRMRegB(32)); }
-static inline void i_sti(void) { IF = 1; }
+static inline void i_sti(void) { set_if(1); }
 
 #include "arith.h"
 #include "strings.h"

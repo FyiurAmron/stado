@@ -100,6 +100,34 @@ def program():
             + mz(inner, [16], 2))
 
 
+def calibration():
+    # Count how many short vs. long delay loops fit between retraces.
+    # The driver needs 256 * slow / (fast - slow) to fit in one word.
+    def measure(delay):
+        return bytes.fromhex("31db ec 2408 74fb ec 2408 75fb"  # BX=0, wait for falling edge
+                             f" b9{delay:02x}00 e2fe 43 ec 2408 74f5")  # LOOP, INC BX, poll
+
+    return (bytes.fromhex("bada03 fa")  # DX=3DAh, CLI; text mode also has 70 Hz retrace
+            + measure(1) + bytes.fromhex("89de")  # SI = fast
+            + measure(17) + bytes.fromhex(
+                "fb 81fb0001 720c"  # even the slow loop must fit at least 256 times
+                " 29de 7208 b80001 f7e3 f7f6 cb"  # reject reversed counts; MUL BX, DIV SI
+                " b00d b44c cd21"))
+
+
+def retrace():
+    # First measure a masked 256-iteration LOOP before any VGA reads.
+    # The elapsed count must be nonzero and below one millisecond.
+    latch = bytes.fromhex("30c0 e643 e440 88c4 e440 86c4")
+    delay = (bytes.fromhex("fa") + latch + bytes.fromhex("89c6 b90001 e2fe")
+             + latch + bytes.fromhex("29c6 4e 81fefe03 7606 b00f b44c cd21 fb"))
+    # Latch PIT channel 0 at consecutive rising edges. At 70 Hz mode 3
+    # counts down by about 34,000 per frame, even on a coarse host clock.
+    sample = bytes.fromhex("ec 2408 75fb ec 2408 74fb 30c0 e643 e440 88c4 e440 86c4")
+    return (delay + bytes.fromhex("bada03 fa") + sample + bytes.fromhex("89c6") + sample
+            + bytes.fromhex("fb 29c6 81ee007d 81fee00f 7606 b00e b44c cd21 b000 b44c cd21"))
+
+
 def driver(marker=0, patch=0x30, initial=0x88, finish=b"\xcb"):
     body = bytearray(0x40)
     body[0] = marker
@@ -179,6 +207,24 @@ def main():
             module.write_bytes(driver(initial=initial))
             subprocess.run(build, check=True)
             run(0)
+        # A fixed host time step makes a wall-clock-only port implementation
+        # assign the same cost to both loops, regardless of host load.
+        clock = work / "clock.so"
+        subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC",
+                        Path(__file__).with_name("clock.c"), "-o", clock],
+                       env=dict(os.environ, TMPDIR=tmp), check=True)
+        module.write_bytes(driver(finish=calibration()))
+        subprocess.run(build, check=True)
+        run(0, LD_PRELOAD=str(clock))
+        run(0, LD_PRELOAD=str(clock), COARSE_CLOCK="1")
+        # The same timing loop in a resident executable needs no driver.
+        exe.write_bytes(mz(bytes.fromhex("0e e80500 b8004c cd21") + calibration(), []))
+        subprocess.run([build[0], exe, runner], check=True)
+        run(0, LD_PRELOAD=str(clock), COARSE_CLOCK="1")
+        exe.write_bytes(mz(retrace(), []))
+        subprocess.run([build[0], exe, runner], check=True)
+        run(0, LD_PRELOAD=str(clock))
+        run(0, LD_PRELOAD=str(clock), COARSE_CLOCK="1")
         for depth in (1, 128, 129, 512):
             exe.write_bytes(recursive(depth))
             subprocess.run([ROOT / "tools/build.sh", exe, runner], check=True)
