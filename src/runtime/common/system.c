@@ -1,6 +1,9 @@
 #include "cpu.h"
 #include "backend.h"
 #include "host.h"
+#ifdef STADO_DRIVERS
+#include "driver.h"
+#endif
 
 #include <time.h>
 
@@ -44,6 +47,23 @@ static unsigned owner_of(unsigned seg)
 {
     return GetMemAbsW(header(seg) + 1);
 }
+
+#ifdef STADO_DRIVERS
+/* EXEC overlays must fit in a live conventional-memory allocation. Do
+   not permit replacement of the resident program, PSP or environment. */
+int driver_allocated(unsigned start, unsigned size)
+{
+    for (unsigned seg = first; seg && seg < TOP;) {
+        unsigned end = block_end(seg);
+        if (!end)
+            return 0;
+        if (seg > TPC_PSP && seg * 16 <= start && start + size <= end * 16)
+            return owner_of(seg) == TPC_PSP;
+        seg = end + 1;
+    }
+    return 0;
+}
+#endif
 
 static unsigned merge_right(unsigned seg, unsigned end)
 {
@@ -97,6 +117,9 @@ static int memory_service(uint8_t ah)
             if (!owner)
                 return error(9);
             if (ah == 0x49) {
+#ifdef STADO_DRIVERS
+                driver_release(seg * 16, end * 16);
+#endif
                 block(seg, 0, end);
                 return merge_right(seg, end) ? 1 : error(7);
             }
@@ -109,8 +132,12 @@ static int memory_service(uint8_t ah)
                 wregs[BX] = end - seg;
                 return error(8);
             }
-            if (end - seg > want)
+            if (end - seg > want) {
+#ifdef STADO_DRIVERS
+                driver_release((seg + want) * 16, end * 16);
+#endif
                 block(seg + want + 1, 0, end);
+            }
             block(seg, owner, seg + want);
             wregs[AX] = seg;
             return 1;
@@ -261,6 +288,18 @@ int dos_system(uint8_t ah)
             return 0;
         SetModRMRegB(DX << 3, '/');
         break;
+#ifdef STADO_DRIVERS
+    case 0x4b:
+        if (wregs[AX] != 0x4b03)
+            return 0;
+        {
+            int result = driver_load();
+            if (result)
+                return error(result);
+            CF = 0;
+            return 1;
+        }
+#endif
     case 0x48:
     case 0x49:
     case 0x4a:

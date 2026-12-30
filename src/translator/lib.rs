@@ -11,6 +11,7 @@ mod data_transfer;
 #[cfg(test)]
 mod decode;
 pub mod discover;
+mod drivers;
 pub mod emit;
 mod exepack;
 mod fpu;
@@ -41,11 +42,22 @@ pub use x86::{Opcode, Prefixes, Reg, Repeat, Size};
 /// Keep instruction discovery in the original address space. The native
 /// process receives only the relocated bytes for guest data accesses.
 pub fn generate(exe: &Path, out: &Path) -> Result<(), String> {
+    generate_with_drivers(exe, &[], out)
+}
+
+pub fn generate_with_drivers(
+    exe: &Path,
+    drivers: &[std::path::PathBuf],
+    out: &Path,
+) -> Result<(), String> {
     let (exe, data) = read_exe(exe)?;
     if let Some(image) = le::load(&data)? {
+        if !drivers.is_empty() {
+            return Err("--driver requires a LINK overlay executable".into());
+        }
         return image.generate(&exe, out);
     }
-    generate_mz(&exe, &data, out, "").map(|_| ())
+    generate_mz(&exe, &data, out, "", drivers).map(|_| ())
 }
 
 fn read_exe(exe: &Path) -> Result<(std::path::PathBuf, Vec<u8>), String> {
@@ -61,7 +73,7 @@ fn generate_one(exe: &Path, out: &Path, prefix: &str) -> Result<linked::Metadata
     if le::load(&data)?.is_some() {
         return Err("--join does not support protected-mode LE images".into());
     }
-    generate_mz(&exe, &data, out, prefix)
+    generate_mz(&exe, &data, out, prefix, &[])
 }
 
 fn generate_mz(
@@ -69,10 +81,20 @@ fn generate_mz(
     data: &[u8],
     out: &Path,
     prefix: &str,
+    paths: &[std::path::PathBuf],
 ) -> Result<linked::Metadata, String> {
-    let program = mz::parse(data)?;
+    let mut program = mz::parse(data)?;
+    for path in paths {
+        let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        program
+            .drivers
+            .push(drivers::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
     let loaded = reloc::relocate(&program.image)?;
     let mut plan = discover::executable(&program)?;
+    if !paths.is_empty() && plan.link.is_none() {
+        return Err("--driver requires a LINK overlay executable".into());
+    }
     let (ss, sp) = (program.ss, program.sp);
     let image = if let Some(link) = &plan.link {
         overlays::combined(&program, link)

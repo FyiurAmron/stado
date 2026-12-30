@@ -98,7 +98,11 @@ fn unsafe_cs_store(plan: &Plan, at: usize, start: usize, end: usize) -> bool {
     // A module-local store must stay within its module. Adjacent compiler
     // ranges have no relation to the next bytes in guest memory.
     if at >= link.resident {
-        let mut ranges = link.modules.values();
+        let mut ranges = link.modules.values().cloned().chain(
+            link.drivers
+                .iter()
+                .map(|d| d.base..d.base + d.file.len() - d.header),
+        );
         return ranges
             .find(|r| r.contains(&at))
             .is_none_or(|r| start < r.start || end > r.end || overlaps_code(plan, start, end));

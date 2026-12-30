@@ -6,14 +6,16 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 target=linux
 backend=mini
 joined=()
+drivers=()
 usage() {
-    echo "usage: $0 [--target linux|windows] [--backend mini|sys|sdl3] [--join OTHER.EXE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
+    echo "usage: $0 [--target linux|windows] [--backend mini|sys|sdl3] [--join OTHER.EXE | --driver FILE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
+    echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
     echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
 while [[ ${1:-} == --* ]]; do
-    if [[ $1 == --capabilities && $# == 1 && ${#joined[@]} == 0 ]]; then
+    if [[ $1 == --capabilities && $# == 1 && ${#joined[@]} == 0 && ${#drivers[@]} == 0 ]]; then
         # Report compiled features; device availability is host-dependent.
         case "$target:$backend" in
             linux:mini) video=ansi; sound=none ;;
@@ -38,6 +40,9 @@ while [[ ${1:-} == --* ]]; do
         --join)
             path=$(realpath -- "$2")
             joined+=("$path") ;;
+        --driver)
+            path=$(realpath -- "$2")
+            drivers+=("$path") ;;
         *) usage ;;
     esac
     shift 2
@@ -59,7 +64,11 @@ for path in "${joined[@]}"; do
     fi
     options+=(--join "$path")
 done
-for path in "$exe" "${joined[@]}"; do
+for path in "${drivers[@]}"; do
+    [[ -f $path && -r $path ]] || { echo "Missing driver: $path" >&2; exit 1; }
+    options+=(--driver "$path")
+done
+for path in "$exe" "${joined[@]}" "${drivers[@]}"; do
     if [[ $out -ef $path || $path == "$out.gen/"* ]]; then
         echo "Output would replace an input: $path" >&2
         exit 2
@@ -101,6 +110,9 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
         ulimit -Sv 1048576
     fi
     extra=()
+    if ((${#drivers[@]})); then
+        flags+=(-DSTADO_DRIVERS)
+    fi
     if ((${#joined[@]})); then
         flags+=(-DSTADO_JOIN)
         extra=(registry.o)

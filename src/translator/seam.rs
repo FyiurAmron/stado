@@ -440,6 +440,7 @@ pub fn sites(image: &Image, plan: &Plan) -> Result<Vec<Site>, String> {
 
 pub fn analyze(image: &Image, plan: &mut Plan) -> Result<(), String> {
     let d = &image.code;
+    crate::drivers::seams(image, plan)?;
     for (&at, i) in &plan.code {
         // Microsoft int86 builds INT n; RETF on the stack. The caller
         // saves BP itself. INT 25/26 have a different stack convention.

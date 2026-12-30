@@ -1,0 +1,186 @@
+use crate::{discover, lower, mz, overlays, reloc, Driver, Image, Insn, Op, Opcode, Plan, Reg};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+fn word(d: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes([d[at], d[at + 1]]))
+}
+
+mod microprose;
+use microprose::bind_slots;
+pub(crate) use microprose::{decode, parse, table};
+pub(crate) fn attach(
+    exe: &mz::Executable,
+    plan: &mut Plan,
+    mut end: usize,
+) -> Result<Vec<Driver>, String> {
+    let Some(table) = table(&exe.image)? else {
+        return if exe.drivers.is_empty() {
+            Ok(vec![])
+        } else {
+            Err("missing driver installer".into())
+        };
+    };
+    let mut next = table.installer;
+    while next < table.limit {
+        let Some(i) = plan.code.get(&next) else {
+            return Err("unreachable driver installer".into());
+        };
+        next += i.bytes.len();
+    }
+    if next != table.limit {
+        return Err("unreachable driver installer".into());
+    }
+    let d = &exe.image.code;
+    let mut drivers = exe.drivers.clone();
+    let mut slots = BTreeMap::new();
+    for module in &mut drivers {
+        let base = end.next_multiple_of(16);
+        module.base = base;
+        let image = Image {
+            code: module.file[module.header..].to_vec(),
+            cs: 0,
+            ip: module.exports[0],
+            relocs: module.relocs.clone(),
+        };
+        end = base + image.code.len();
+        let entries = module.exports.iter().map(|&ip| (0, ip)).collect();
+        let mut part = discover::driver(&image, entries)?;
+        saved_ip(&mut part);
+        for i in part.code.values() {
+            if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp) && i.ops.len() == 2 {
+                return Err("unsupported immediate far transfer in driver".into());
+            }
+        }
+        overlays::merge(plan, part, base, None);
+        for (index, &ip) in module.exports.iter().enumerate() {
+            let slot = module.first + index;
+            let pos = table.pointer(d, slot)?;
+            if slots.insert(pos, base + usize::from(ip)).is_some() {
+                return Err(format!("invalid or duplicate driver slot {slot}"));
+            }
+        }
+    }
+    bind_slots(&exe.image, plan, table, &slots)?;
+    Ok(drivers)
+}
+
+// A near helper can POP SI on entry and tail-jump through the return
+// address. Require straight-line preservation of SI along the fallthrough
+// path, and use only continuations of calls to that POP.
+fn saved_ip(plan: &mut Plan) {
+    for (&at, i) in &plan.code {
+        if i.bytes != [0xff, 0xe6] {
+            continue;
+        }
+        let mut next = at;
+        for (&p, j) in plan.code.range(..at).rev() {
+            if p + j.bytes.len() != next || !j.fallthrough || j.opcode.is_call() {
+                break;
+            }
+            if j.bytes == [0x5e] {
+                let returns = plan
+                    .code
+                    .values()
+                    .filter(|k| k.opcode == Opcode::Call && k.targets == [p])
+                    .map(|k| k.at + k.bytes.len());
+                plan.indirect.entry(at).or_default().extend(returns);
+                break;
+            }
+            if j.ops.contains(&Op::Reg(Reg::SI)) || j.opcode.is_string() {
+                break;
+            }
+            next = p;
+        }
+    }
+}
+
+fn original(image: &Image, i: &Insn) -> Result<String, String> {
+    lower::lower(&reloc::patch(image, i)?)
+        .ok_or_else(|| format!("unsupported patch at {:#x}", i.at))
+}
+
+pub(crate) fn seams(image: &Image, plan: &mut Plan) -> Result<(), String> {
+    let Some(link) = &plan.link else {
+        return Ok(());
+    };
+    if link.drivers.is_empty() {
+        return Ok(());
+    }
+    for driver in &link.drivers {
+        let base = driver.base;
+        let span = base..base + driver.file.len() - driver.header;
+        let limit = plan
+            .code
+            .range(span.clone())
+            .map(|(&at, i)| at - base + i.bytes.len())
+            .max()
+            .unwrap();
+        for (&at, i) in plan.code.range(span.clone()) {
+            let end = at + i.bytes.len();
+            if let Some(&fixup) = image.relocs.range(at.saturating_sub(1)..end).next() {
+                // Code and data use the same caller-supplied relocation
+                // factor. Read the loaded immediate directly from RAM.
+                if matches!(i.bytes.as_slice(), [0xb8..=0xbf, _, _]) && fixup == at + 1 {
+                    reloc::patch(image, i)?;
+                    let body = crate::operand::write(&i.ops[0], "GetMemW(CS, ip-2)").unwrap();
+                    plan.seams.insert(at, body);
+                } else {
+                    return Err(format!("unsupported driver relocation at {fixup:#x}"));
+                }
+            }
+            if let [Op::Mem {
+                seg: Reg::CS,
+                base: Reg::BX,
+                index: Reg::Absent,
+                width: 2,
+                ..
+            }, Op::Reg(Reg::AX)] = i.ops.as_slice()
+            {
+                if i.opcode == Opcode::Mov {
+                    let addr = crate::operand::address(&i.ops[0]).unwrap();
+                    let store = original(image, i)?;
+                    plan.seams.insert(at,format!(
+                        "uint16_t pos = {addr}; if (pos < {limit} || pos+2u > {}) tpc_trap(\"driver table store outside data\", {at}); {store}",
+                        span.len()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn source(out: &mut String, drivers: &[Driver]) {
+    if drivers.is_empty() {
+        return;
+    }
+    out.push_str("#include \"driver.h\"\nstatic struct dos_driver drivers[] = {\n");
+    for driver in drivers {
+        writeln!(
+            out,
+            "{{ .base = {}, .size = {}, .header = {}, .file = (const unsigned char[]){{",
+            driver.base,
+            driver.file.len(),
+            driver.header
+        )
+        .unwrap();
+        for row in driver.file.chunks(16) {
+            for byte in row {
+                write!(out, "0x{byte:02x},").unwrap();
+            }
+            out.push('\n');
+        }
+        writeln!(
+            out,
+            "}}, .count = {}, .fixups = (const uint16_t[]){{",
+            driver.relocs.len()
+        )
+        .unwrap();
+        for fix in &driver.relocs {
+            write!(out, "{fix},").unwrap();
+        }
+        out.push_str("} },\n");
+    }
+    out.push_str("};\n#include \"driver_table.h\"\n");
+}

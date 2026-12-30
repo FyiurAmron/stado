@@ -9,6 +9,7 @@ pub(crate) struct Executable<'a> {
     pub ss: u16,
     pub sp: u16,
     pub overlays: BTreeMap<u8, Overlay<'a>>,
+    pub drivers: Vec<crate::Driver>,
 }
 
 /// Microsoft LINK stores the frame relative to the program load base, but
@@ -149,6 +150,7 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, String> {
         ss: word(data, 14),
         sp: word(data, 16),
         overlays: overlays(data.get(resident.next..).unwrap_or_default())?,
+        drivers: Vec::new(),
     };
     crate::exepack::expand(&mut exe)?;
     Ok(exe)

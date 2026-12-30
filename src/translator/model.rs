@@ -10,10 +10,21 @@ pub const LOAD: u16 = PSP + 0x10;
 pub type Code = BTreeMap<usize, Insn>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Driver {
+    pub(crate) file: Vec<u8>,
+    pub(crate) header: usize,
+    pub(crate) first: usize,
+    pub(crate) exports: Vec<u16>,
+    pub(crate) relocs: BTreeSet<usize>,
+    pub(crate) base: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub frame: u16,
     pub resident: usize,
     pub modules: BTreeMap<u8, std::ops::Range<usize>>,
+    pub drivers: Vec<Driver>,
 }
 
 #[derive(Default, Debug, Clone)]

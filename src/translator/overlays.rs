@@ -130,10 +130,12 @@ fn combine(
             i.targets.push(modules[&number].start + usize::from(ip));
         }
     }
+    let drivers = crate::drivers::attach(exe, &mut plan, end)?;
     plan.link = Some(Link {
         frame,
         resident,
         modules,
+        drivers,
     });
     Ok(plan)
 }
@@ -179,6 +181,13 @@ pub(crate) fn combined(exe: &Executable, link: &Link) -> Image {
         image
             .relocs
             .extend(part.relocs.iter().map(|at| span.start + at));
+    }
+    for driver in &link.drivers {
+        image.code.resize(driver.base, 0);
+        image.code.extend_from_slice(&driver.file[driver.header..]);
+        image
+            .relocs
+            .extend(driver.relocs.iter().map(|at| driver.base + at));
     }
     image
 }
@@ -227,6 +236,7 @@ pub(crate) fn source(image: &Image, link: &Link) -> Result<String, String> {
         out.push_str("    } },\n");
     }
     out.push_str("};\n");
+    crate::drivers::source(&mut out, &link.drivers);
     out.push_str("#include \"mslink.h\"\n");
     Ok(out)
 }

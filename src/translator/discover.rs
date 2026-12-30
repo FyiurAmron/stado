@@ -390,6 +390,14 @@ pub(crate) fn overlay(image: &Image, frame: u16, roots: &BTreeSet<u16>) -> Resul
     error.map_or(Ok(plan), Err)
 }
 
+pub(crate) fn driver(image: &Image, entries: BTreeSet<Address>) -> Result<Plan, String> {
+    let (plan, error) = walk_from(image, false, None, crate::indirect::resolve, entries)?;
+    if !plan.mouse.is_empty() {
+        return Err("mouse callback in a relocatable driver".into());
+    }
+    error.map_or(Ok(plan), Err)
+}
+
 // _exit(status) calls doexit(status,0,1). Its no-return path passes the
 // status to the DOS termination stub. Check both relative calls before
 // suppressing the continuation, which can contain the saved DGROUP.
@@ -482,6 +490,11 @@ fn walk_from(
 ) -> Result<(Plan, Option<String>), String> {
     let mut error = None;
     let decoder = Decoder::new(link)?;
+    let table = if link && frame.is_none() {
+        crate::drivers::table(image)?
+    } else {
+        None
+    };
     let mut plan = Plan::default();
     let mut pending: Vec<_> = entries.into_iter().collect();
     plan.roots.extend(pending.iter().copied().map(linear));
@@ -527,6 +540,9 @@ fn walk_from(
                     e.insert(i)
                 }
             };
+            if let Some(table) = table {
+                crate::drivers::decode(table, i, seg)?;
+            }
             if i.ops
                 .iter()
                 .any(|op| matches!(op, Op::Mem { seg: Reg::CS, .. }))

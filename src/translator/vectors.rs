@@ -254,6 +254,7 @@ mod tests {
         plan.mouse.insert((1, 16));
         plan.roots.remove(&32);
         assert!(crate::verify::verify(&img, &plan).is_err());
+        assert!(crate::discover::driver(&img, [(1, 0)].into()).is_err());
         assert!(crate::discover::overlay(&img, 0x100, &[16].into()).is_err());
         img.relocs.insert(25);
         assert_eq!(mouse(&Decoder::new(false).unwrap(), &img, 1, 27), None);

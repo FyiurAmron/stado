@@ -342,8 +342,11 @@ pub(crate) fn emit_named(
         header.push_str("#define STADO_VGA 1\n");
     }
     header.push_str(HEADER);
-    if plan.link.is_some() {
+    if let Some(link) = &plan.link {
         header.push_str("void tpc_link_call(uint8_t number, uint16_t offset);\n");
+        if !link.drivers.is_empty() {
+            header.push_str("#include \"driver.h\"\n");
+        }
     }
     if plan.x87 {
         header.push_str(X87);

@@ -55,5 +55,9 @@ static unsigned link_destination(void)
     /* Outside the window, no guest address can name a compiler-only ID. */
     if (at < link_resident)
         return at;
+#ifdef DRIVER_COUNT
+    return driver_destination(sregs[CS] * 16u + ip);
+#else
     return UINT32_MAX;
+#endif
 }
