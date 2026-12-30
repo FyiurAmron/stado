@@ -134,6 +134,32 @@ void tpc_run(void)
     call(0x4e00, 0, 0, 0);
     assert(!strcmp((char *)mem + TPC_PSP * 16 + 0x80 + 30, "TEST.BIN"));
     assert(call(0x4f00, 0, 0, 1) == 18);
+    name("  C:t*.bin,other");
+    sregs[ES] = sregs[DS];
+    wregs[SI] = 0;
+    wregs[DI] = 128;
+    CF = 0;
+    assert((call(0x2901, 0, 0, 0) & 255) == 1 && wregs[SI] == 10);
+    assert(!memcmp(mem + 0x30080, "\3T???????BIN", 12));
+    assert(!(call(0x1100, 0, 128, 0) & 255));
+    unsigned dta = TPC_PSP * 16 + 0x80;
+    assert(!memcmp(mem + dta, "\3TEST    BIN", 12));
+    assert(GetMemAbsW(dta + 29) == 2);
+    assert((call(0x1200, 0, 128, 0) & 255) == 0xff);
+    name("test;");
+    wregs[SI] = 0;
+    assert(!(call(0x290a, 0, 0, 0) & 255) && wregs[SI] == 4);
+    assert(!memcmp(mem + 0x30080, "\3TEST    BIN", 12)); /* preserve drive and extension */
+    assert(!(call(0x1100, 0, 128, 0) & 255));
+    assert((call(0x1200, 0, 128, 0) & 255) == 0xff);
+    name(".?xt");
+    wregs[SI] = 0;
+    assert((call(0x2904, 0, 0, 0) & 255) == 1 && wregs[SI] == 4);
+    assert(!memcmp(mem + 0x30080, "\0TEST    ?XT", 12)); /* preserve name only */
+    assert((call(0x1100, 0, 128, 0) & 255) == 0xff);
+    name("Z:test.bin");
+    wregs[SI] = 0;
+    assert((call(0x2900, 0, 0, 0) & 255) == 0xff);
     name("TEST.BIN");
     call(0x4100, 0, 0, 0);
     name("\\");

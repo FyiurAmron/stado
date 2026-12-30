@@ -244,7 +244,14 @@ static unsigned attributes(const struct stat *st)
     return (S_ISDIR(st->st_mode) ? 0x10 : 0x20) | !(st->st_mode & 0222);
 }
 
-static void write_result(uint32_t dta, const char *name, const struct stat *st)
+/* Keep directory searches and FCB parsing compact. Unrolling their short
+   field copies costs several KiB in every runner with GCC at -O3. */
+#if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
+
+static void write_result(uint32_t dta, const char *name, const struct stat *st, unsigned fcb)
 {
     struct tm tm;
     unsigned date = 0x21, time = 0;
@@ -253,6 +260,26 @@ static void write_result(uint32_t dta, const char *name, const struct stat *st)
         time = (tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec / 2);
     }
     uint32_t size = st->st_size > INT32_MAX ? INT32_MAX : st->st_size;
+    if (fcb) {
+        /* Standard FCB searches return a drive and a 32-byte directory
+           entry. The handle-based FindFirst DTA has a different layout. */
+        SetMemAbsB(dta, fcb);
+        for (unsigned i = 1; i <= 32; ++i)
+            SetMemAbsB(dta + i, i <= 11 ? ' ' : 0);
+        unsigned pos = 1;
+        for (const char *s = name; *s; ++s) {
+            if (*s == '.')
+                pos = 9;
+            else
+                SetMemAbsB(dta + pos++, *s);
+        }
+        SetMemAbsB(dta + 12, attributes(st));
+        SetMemAbsW(dta + 23, time);
+        SetMemAbsW(dta + 25, date);
+        SetMemAbsW(dta + 29, size);
+        SetMemAbsW(dta + 31, size >> 16);
+        return;
+    }
     SetMemAbsB(dta + 21, attributes(st));
     SetMemAbsW(dta + 22, time);
     SetMemAbsW(dta + 24, date);
@@ -272,7 +299,7 @@ struct search {
     bool directories;
 };
 
-static int find_file(const char *pattern)
+static int find_file(const char *pattern, unsigned fcb)
 {
     static struct search searches[64];
     uint32_t dta = cpu_address(dta_seg, dta_off);
@@ -290,7 +317,7 @@ static int find_file(const char *pattern)
     if (pattern) {
         memset(q, 0, sizeof(*q));
         q->dta = dta;
-        q->directories = wregs[CX] & 16;
+        q->directories = !fcb && (wregs[CX] & 16);
         int error = canonical(q->directory, pattern, true);
         if (error)
             return error;
@@ -304,7 +331,7 @@ static int find_file(const char *pattern)
             const struct dos_image *image = linked_image(q->directory);
             if (image) {
                 st = linked_stat(image);
-                write_result(dta, slash + 1, &st);
+                write_result(dta, slash + 1, &st, fcb);
                 return 0;
             }
 #endif
@@ -314,7 +341,7 @@ static int find_file(const char *pattern)
             if (host_stat(file, &st) || !supported(&st) ||
                 (!q->directories && S_ISDIR(st.st_mode)))
                 return 2;
-            write_result(dta, slash + 1, &st);
+            write_result(dta, slash + 1, &st, fcb);
             return 0;
         }
         strcpy(q->mask, slash + 1);
@@ -362,9 +389,83 @@ static int find_file(const char *pattern)
         return pattern ? 2 : 18;
     }
     strcpy(q->last, best);
-    write_result(dta, best, &result);
+    write_result(dta, best, &result, fcb);
     return 0;
 }
+
+/* AH=29h. Update SI to the first unconsumed character. Flags 1..3
+   preserve fields omitted by the caller, including an omitted drive. */
+static uint8_t parse_fcb(void)
+{
+    unsigned flags = wregs[AX] & 15, fcb = wregs[DI], start = wregs[SI], n = 0;
+    uint8_t result = 0;
+    if (flags & 1) {
+        while (n < 65536 && strchr(" \t,;=+", GetMemB(DS, start + n)) && GetMemB(DS, start + n))
+            ++n;
+    }
+    if (n < 65536 && GetMemB(DS, start + n + 1) == ':') {
+        char disk = upper(GetMemB(DS, start + n));
+        if (disk != 'C' && disk != 'D')
+            return 0xff;
+        SetMemB(ES, fcb, disk - 'A' + 1);
+        n += 2;
+    } else if (!(flags & 2)) {
+        SetMemB(ES, fcb, 0);
+    }
+    for (unsigned field = 0; field < 2; ++field) {
+        unsigned first = field ? 9 : 1, limit = field ? 12 : 9, pos = first;
+        if (!field || GetMemB(DS, start + n) == '.') {
+            n += field;
+            while (n < 65536) {
+                uint8_t c = GetMemB(DS, start + n);
+                if (c <= ' ' || strchr("\"+,./:;<=>[\\]|", c))
+                    break;
+                ++n;
+                if (c == '*' || c == '?')
+                    result = 1;
+                if (c == '*') {
+                    while (pos < limit)
+                        SetMemB(ES, fcb + pos++, '?');
+                } else if (pos < limit)
+                    SetMemB(ES, fcb + pos++, upper(c));
+            }
+        }
+        if (pos != first || !(flags & (4u << field)))
+            while (pos < limit)
+                SetMemB(ES, fcb + pos++, ' ');
+    }
+    SetMemW(ES, fcb + 12, 0);
+    SetMemW(ES, fcb + 14, 0);
+    wregs[SI] += n;
+    return result;
+}
+
+static int search_fcb(int first)
+{
+    unsigned off = wregs[DX], disk = GetMemB(DS, off);
+    if (!disk)
+        disk = drive - 'A' + 1;
+    if (disk != 3 && disk != 4)
+        return 15;
+    char name[15] = {'A' + disk - 1, ':'};
+    unsigned pos = 2;
+    for (unsigned i = 1; i <= 11; ++i) {
+        uint8_t c = GetMemB(DS, off + i);
+        if (i == 9 && c != ' ')
+            name[pos++] = '.';
+        if (c != ' ') {
+            if (c <= ' ' || strchr(".:/\\", c))
+                return 2;
+            name[pos++] = c;
+        }
+    }
+    name[pos] = 0;
+    return find_file(first ? name : NULL, disk);
+}
+
+#if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__)
+#pragma GCC pop_options
+#endif
 
 static int path_operation(uint8_t ah)
 {
@@ -377,7 +478,7 @@ static int path_operation(uint8_t ah)
     if (error)
         return error;
     if (ah == 0x4e)
-        return find_file(guest);
+        return find_file(guest, 0);
     error = canonical(path, guest, ah == 0x60);
     if (error)
         return error;
@@ -447,6 +548,13 @@ int dos_paths(uint8_t ah)
     int disk = dl ? dl - 3 : drive - 'C';
     int error = 0;
     switch (ah) {
+    case 0x11:
+    case 0x12:
+        SetModRMRegB(0, search_fcb(ah == 0x11) ? 0xff : 0);
+        return 1;
+    case 0x29:
+        SetModRMRegB(0, parse_fcb());
+        return 1;
     case 0x0e:
         if (dl == 2 || dl == 3)
             drive = 'A' + dl;
@@ -464,7 +572,7 @@ int dos_paths(uint8_t ah)
         }
         break;
     case 0x4f:
-        error = find_file(NULL);
+        error = find_file(NULL, 0);
         break;
     case 0x39: case 0x3a: case 0x3b: case 0x41: case 0x43:
     case 0x4e: case 0x56: case 0x60:
