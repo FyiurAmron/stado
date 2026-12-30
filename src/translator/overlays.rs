@@ -5,6 +5,7 @@ use crate::discover::{self, link_call, Address};
 use crate::mz::Executable;
 use crate::{Image, Link, Op, Opcode, Plan};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 fn far(i: &crate::Insn) -> Option<Address> {
     match (i.opcode, i.ops.as_slice()) {
@@ -180,4 +181,52 @@ pub(crate) fn combined(exe: &Executable, link: &Link) -> Image {
             .extend(part.relocs.iter().map(|at| span.start + at));
     }
     image
+}
+
+pub(crate) fn source(image: &Image, link: &Link) -> Result<String, String> {
+    let mut out = String::new();
+    let size = link
+        .modules
+        .values()
+        .map(|m| m.len())
+        .max()
+        .unwrap()
+        .next_multiple_of(16);
+    writeln!(
+        out,
+        "enum {{ link_cs = TPC_LOAD + {}, link_window = {size}, link_resident = {} }};",
+        link.frame, link.resident
+    )
+    .unwrap();
+    out.push_str("static const struct { unsigned base, size; const uint8_t *bytes; } link_modules[256] = {\n");
+    for (number, span) in &link.modules {
+        let module = Image {
+            code: image.code[span.clone()].to_vec(),
+            cs: 0,
+            ip: 0,
+            relocs: image
+                .relocs
+                .range(span.clone())
+                .map(|r| r - span.start)
+                .collect(),
+        };
+        let loaded = crate::reloc::relocate(&module)?;
+        writeln!(
+            out,
+            "    [{number}] = {{ {}, {}, (const uint8_t[]) {{",
+            span.start,
+            span.len()
+        )
+        .unwrap();
+        for row in loaded.chunks(16) {
+            for byte in row {
+                write!(out, "0x{byte:02x},").unwrap();
+            }
+            out.push('\n');
+        }
+        out.push_str("    } },\n");
+    }
+    out.push_str("};\n");
+    out.push_str("#include \"mslink.h\"\n");
+    Ok(out)
 }

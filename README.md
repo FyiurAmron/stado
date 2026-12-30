@@ -102,8 +102,8 @@ level (default `-O3`).
    invoke native services or branch to installed guest handlers.
 
 The translator expands EXEPACK programs with a 16-byte header at build time.
-Self-modifying code (except `ADD` constants in DOS/4GW programs), runtime
-unpacking and overlays are unsupported.
+Microsoft LINK overlays can share a single load window. Runtime unpacking and
+self-modifying code (except `ADD` constants in DOS/4GW programs) are unsupported.
 Unsupported instructions and unresolved indirect sites stop generation.
 Discovery can miss individual destinations. A transfer to an uncompiled
 address or an unsupported runtime service prints registers and exits with

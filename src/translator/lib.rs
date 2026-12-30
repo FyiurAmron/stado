@@ -81,9 +81,6 @@ fn generate_mz(
     };
     seam::analyze(&image, &mut plan)?;
     verify::executable(&program, &image, &plan)?;
-    if plan.link.is_some() {
-        return Err("unsupported Microsoft LINK overlay dispatch".into());
-    }
 
     let dir = exe.parent().ok_or("missing compiler directory")?;
     let source = image_source(&image, &loaded, ss, sp, dir);

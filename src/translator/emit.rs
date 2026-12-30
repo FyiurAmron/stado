@@ -92,9 +92,10 @@ fn emit_block(
     let last = block.last().unwrap();
     // Calls have a discovery fallthrough (the return address), but their
     // immediate successor is always the callee, even for CALL +0.
-    let call = last.opcode.is_call();
+    let overlay = crate::discover::link_call(last).is_some();
+    let call = last.opcode.is_call() || overlay;
     let conditional = last.fallthrough && !call && !last.targets.is_empty();
-    let interrupt = last.opcode.is_interrupt();
+    let interrupt = last.opcode.is_interrupt() && !overlay;
     for i in block {
         let code = match plan.seams.get(&i.at) {
             Some(body) => body.clone(),
@@ -178,8 +179,17 @@ fn chains_vectors(plan: &Plan) -> bool {
         })
 }
 
-fn dispatch(starts: &BTreeSet<usize>, entry: usize, plan: &Plan, vga: bool) -> String {
+fn dispatch(
+    starts: &BTreeSet<usize>,
+    entry: usize,
+    plan: &Plan,
+    vga: bool,
+    link: Option<&str>,
+) -> String {
     let mut out = HEADER.to_owned();
+    if let Some(source) = link {
+        out.push_str(source);
+    }
     if plan.x87 {
         out.push_str(X87);
     }
@@ -200,24 +210,27 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     for at in starts {
         writeln!(out, "    [0x{at:x}] = b_{at:x},").unwrap();
     }
-    out.push_str(
-        "};
-
-void tpc_dispatch(void)
-{
-    unsigned at = (sregs[CS] - TPC_LOAD) * 16u + ip;
-",
-    );
+    let destination = if link.is_some() {
+        "link_destination()"
+    } else {
+        "(sregs[CS] - TPC_LOAD) * 16u + ip"
+    };
+    writeln!(
+        out,
+        "}};\n\nvoid tpc_dispatch(void)\n{{\n    unsigned at = {destination};"
+    )
+    .unwrap();
     // VGA images also accept far calls to the native VBE window function.
     let vesa = if vga { " && !vesa_call()" } else { "" };
     out.push_str(&if chains_vectors(plan) || vga {
         "    while (at >= sizeof blocks / sizeof blocks[0] || !blocks[at]) {
         if (!dos_vector()VESA)
             tpc_trap(\"unknown indirect destination\", at);
-        at = (sregs[CS] - TPC_LOAD) * 16u + ip;
+        at = DESTINATION;
     }
 "
         .replace("VESA", vesa)
+        .replace("DESTINATION", destination)
     } else {
         "    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])
         tpc_trap(\"unknown indirect destination\", at);
@@ -237,6 +250,9 @@ void tpc_run(void)
     }
     if plan.x87 {
         out.push_str("    fpu_init();\n");
+    }
+    if link.is_some() {
+        out.push_str("    link_depth = link_active = link_loaded = 0;\n");
     }
     jump(&mut out, starts, entry);
     out.push_str("}\n");
@@ -283,6 +299,9 @@ pub(crate) fn emit_named(
         ] {
             writeln!(names, "#define tpc_{sym} {prefix}tpc_{sym}").unwrap();
         }
+        if plan.link.is_some() {
+            writeln!(names, "#define tpc_link_call {prefix}tpc_link_call").unwrap();
+        }
         for at in &starts {
             writeln!(names, "#define b_{at:x} {prefix}b_{at:x}").unwrap();
         }
@@ -307,6 +326,9 @@ pub(crate) fn emit_named(
         header.push_str("#define STADO_VGA 1\n");
     }
     header.push_str(HEADER);
+    if plan.link.is_some() {
+        header.push_str("void tpc_link_call(uint8_t number, uint16_t offset);\n");
+    }
     if plan.x87 {
         header.push_str(X87);
     }
@@ -317,9 +339,14 @@ pub(crate) fn emit_named(
         }
         write(&out.join(format!("blocks_{n:04}.c")), text)?;
     }
+    let link = plan
+        .link
+        .as_ref()
+        .map(|link| crate::overlays::source(image, link))
+        .transpose()?;
     write(
         &out.join("blocks_dispatch.c"),
-        dispatch(&starts, entry, plan, vga),
+        dispatch(&starts, entry, plan, vga, link.as_deref()),
     )
 }
 
@@ -382,7 +409,7 @@ mod tests {
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(c.contains("return b_3();"));
         assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, false);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, false, None);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
         assert!(table.contains("return b_0();"));
@@ -391,11 +418,11 @@ mod tests {
         assert!(!chains_vectors(&plan));
         let (_, mut plan) = fixture(&[0x9c, 0xff, 0x1f, 0xcf]);
         assert!(chains_vectors(&plan));
-        let table = dispatch(&BTreeSet::from([0]), 0, &plan, false);
+        let table = dispatch(&BTreeSet::from([0]), 0, &plan, false, None);
         assert!(table.contains("if (!dos_vector())"));
         assert!(!table.contains("vesa_call") && !table.contains("irq_image"));
         plan.irq = true;
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, true);
+        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, true, None);
         assert!(table.contains("irq_image = 1;"));
         assert!(table.contains("vga_hooked_image = 1;"));
         assert!(table.contains("if (!dos_vector() && !vesa_call())"));
