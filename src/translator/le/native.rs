@@ -1,6 +1,6 @@
 //! Verify the reachable flat graph before writing any C. Restrict computed
 //! transfers to proven destinations, and near returns to CALL continuations.
-use super::{discover, indirect, lower, Image, EXECUTE, WRITE};
+use super::{discover, indirect, literals, lower, Image, EXECUTE, WRITE};
 use crate::{emit, Insn, Op, Opcode, Reg};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -129,7 +129,7 @@ fn verify(
         {
             errors.push(format!("unproven DOS termination at {:#x}", i.at));
         }
-        if let Some(body) = lower::lower(i) {
+        if let Some(body) = plan.seams.get(&i.at).cloned().or_else(|| lower::lower(i)) {
             bodies.insert(i.at, body);
         } else {
             let entry = unsupported.entry(i.opcode.to_string()).or_insert((0, i.at));
@@ -234,6 +234,7 @@ impl Image<'_> {
         self.reserve_low_memory()?;
         let mut walk = discover::walk(&self)?;
         indirect::expand(&self, &mut walk)?;
+        let literals = literals::analyze(&self, &mut walk.plan)?;
         let unresolved = |sites: &[u32]| {
             sites
                 .iter()
@@ -242,6 +243,7 @@ impl Image<'_> {
         };
         write!(summary, "\nexpanded graph: {} instructions, {} resolved transfers, {} unresolved calls, {} unresolved jumps",
             walk.plan.code.len(), walk.plan.indirect.len(), unresolved(&walk.calls), unresolved(&walk.jumps)).unwrap();
+        write!(summary, "\nmutable ADD operands: {literals}").unwrap();
         let bodies = verify(&self, &walk, &summary)?;
         let dir = exe.parent().ok_or("missing LE executable directory")?;
         let name = crate::linked::dos_name(exe)?;
@@ -263,9 +265,14 @@ impl Image<'_> {
             if i.opcode == Opcode::Call {
                 continuations.insert(i.at + i.bytes.len());
             }
+            let kind = if walk.plan.seams.contains_key(&i.at) {
+                "seam"
+            } else {
+                "native"
+            };
             write!(
                 manifest,
-                "{:x}\t{}{}\tnative\t",
+                "{:x}\t{}{}\t{kind}\t",
                 i.at,
                 i.prefixes.repeat.label(),
                 i.opcode

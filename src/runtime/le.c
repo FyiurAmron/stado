@@ -77,6 +77,26 @@ uint32_t pm_far_load(unsigned dst, unsigned seg, uint32_t addr)
     return offset;
 }
 
+void pm_save_ds(unsigned seg, uint32_t addr)
+{
+    if (sregs[seg] != DATA_SEL)
+        tpc_trap("unexpected LE destination selector", sregs[seg]);
+    uint8_t *p = pm_pointer(CS, addr, 2, 0);
+    p[0] = sregs[DS];
+    p[1] = sregs[DS] >> 8;
+}
+
+/* Only emitted for a verified four-byte ADD operand. The field argument
+   is a translation-time constant, never a guest-selected address. */
+void pm_patch(uint32_t field, uint32_t value)
+{
+    if (sregs[DS] != DATA_SEL)
+        tpc_trap("unexpected LE patch selector", sregs[DS]);
+    uint8_t *p = pm_pointer(CS, field, 4, 0);
+    for (unsigned i = 0; i < 4; ++i)
+        p[i] = value >> (8 * i);
+}
+
 void pm_interrupt(unsigned n)
 {
     if (n == 0x21) {

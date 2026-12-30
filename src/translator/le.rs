@@ -8,6 +8,7 @@ use std::ops::Range;
 mod discover;
 mod fixup;
 mod indirect;
+mod literals;
 mod lower;
 mod native;
 

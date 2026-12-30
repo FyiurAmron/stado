@@ -96,7 +96,11 @@ table:
     .long cases
     .long failure
 cases:
-    add eax, 17
+    mov edx, 17
+    mov ecx, offset field
+    mov [ecx], edx
+    add eax, 0x7bbaffee
+field = .-4
     cmp eax, 17
     jne failure
     cmp dword ptr [ebp + 0x25000], 0
@@ -220,8 +224,10 @@ def main():
         with (work / "runner.gen/manifest.tsv").open() as f:
             rows = list(csv.DictReader(f, delimiter="\t"))
         addresses = {int(row["at"], 16) for row in rows}
-        if len(rows) != len(addresses) or min(addresses) != BIAS + CODE:
-            raise SystemExit("unexpected LE manifest")
+        seams = sorted(row["mnemonic"] for row in rows if row["kind"] == "seam")
+        if (len(rows) != len(addresses) or min(addresses) != BIAS + CODE
+                or seams != ["add", "mov"]):
+            raise SystemExit(f"unexpected LE manifest: {seams}")
         for row in rows:
             if row["mnemonic"] in ("jmp", "call") and not row["targets"]:
                 raise SystemExit(f"missing destinations: {row}")
@@ -255,13 +261,14 @@ def main():
                 ("int $0x21", b"unproven DOS termination"),
                 ("mov $0x4c00, %eax; int $0x31", b"unproven DOS termination"),
                 (PROGRAM.replace("and eax, 1", "je dispatch"), b"unresolved indirect jmp"),
+                (PROGRAM.replace("offset field", "offset field - 1"), b"unsupported LE code write"),
                 (PROGRAM.replace("call dword ptr [esp]", "call ecx"), b"unresolved indirect call"),
                 ("int $0xfe; mov $0x4c00, %eax; int $0x21", b"unsupported int")]:
             exe.write_bytes(assemble(work, source + "\n"))
             proc = subprocess.run([stado, exe, out], capture_output=True, timeout=10)
             if proc.returncode != 1 or reason not in proc.stderr or out.exists():
                 raise SystemExit(f"expected rejection {reason!r}: {proc.stderr!r}")
-        print("LE static verification: rejected open transfers and interrupts")
+        print("LE static verification: rejected open transfers, invalid code writes and interrupts")
 
 
 if __name__ == "__main__":

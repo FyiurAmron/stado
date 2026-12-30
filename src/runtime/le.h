@@ -27,6 +27,8 @@ void pm_interrupt(unsigned n);
 void pm_dos(void);
 void pm_bios(uint8_t n);
 void pm_setseg(unsigned seg, uint16_t selector);
+void pm_patch(uint32_t field, uint32_t value);
+void pm_save_ds(unsigned seg, uint32_t addr);
 uint32_t pm_far_load(unsigned dst, unsigned seg, uint32_t addr);
 int pm_limit(uint16_t selector, uint32_t *limit);
 uint8_t *pm_pointer(unsigned seg, uint32_t offset, size_t count, int writing);

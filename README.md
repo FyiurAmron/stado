@@ -101,7 +101,8 @@ level (default `-O3`).
 3. The runtime maintains x86 registers, flags and guest memory. Interrupts
    invoke native services or branch to installed guest handlers.
 
-Self-modifying code, runtime unpacking and overlays are unsupported.
+Self-modifying code (except `ADD` constants in DOS/4GW programs), runtime
+unpacking and overlays are unsupported.
 Unsupported instructions and unresolved indirect sites stop generation.
 Discovery can miss individual destinations. A transfer to an uncompiled
 address or an unsupported runtime service prints registers and exits with
