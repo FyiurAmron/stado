@@ -36,7 +36,7 @@ def find_dosbox(path=None):
     return reference
 
 
-def run_dosbox(runner, work, command):
+def run_dosbox(runner, work, command, *, cycles=30000, timeout=15):
     # DOSBox-X reports its own status to the host. Capture the guest ERRORLEVEL
     # before any other DOS command; only 0 and 1 are valid for these cases.
     batch = f"""@echo off
@@ -59,10 +59,11 @@ exit
     env = dict(TZ="UTC", LC_ALL="C", HOME=str(home), TMPDIR=str(home),
                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     args = [runner, "-defaultconf", "-defaultmapper", "-fastlaunch", "-silent",
-            "-set", "cpu cycles=30000", "-c", f"mount c {work.name}", "-c", "c:", "-c", "RUN.BAT"]
+            "-set", f"cpu cycles={cycles}", "-c", f"mount c {work.name}",
+            "-c", "c:", "-c", "RUN.BAT"]
     start = perf_counter()
     proc = subprocess.run(args, cwd=home, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=15)
+                          capture_output=True, timeout=timeout)
     ms = 1000 * (perf_counter() - start)
     if proc.returncode or not log.is_file() or not status.is_file():
         raise ValueError(f"DOSBox-X failed (host exit {proc.returncode}): {proc.stderr[-1500:]!r}")
