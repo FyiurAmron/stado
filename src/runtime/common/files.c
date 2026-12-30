@@ -23,17 +23,18 @@ enum { HANDLE_COUNT = 256 };
 struct handle {
     int fd;
     uint16_t info;
-    bool owned, voice; /* contents are voice_file */
+    bool owned;
+    enum { PLAIN, CONSOLE, VOICE } kind; /* VOICE reads voice_file */
 };
 
 static unsigned voice_position;
 
 static struct handle handles[HANDLE_COUNT] = {
-    {STDIN_FILENO,  0x80c0, false, false},
-    {STDOUT_FILENO, 0x80c0, false, false},
-    {STDERR_FILENO, 0x80c0, false, false},
-    {STDERR_FILENO, 0, false, false}, /* AUX */
-    {STDERR_FILENO, 0, false, false}, /* PRN */
+    {STDIN_FILENO,  0x80c0, false, CONSOLE},
+    {STDOUT_FILENO, 0x80c0, false, CONSOLE},
+    {STDERR_FILENO, 0x80c0, false, CONSOLE},
+    {STDERR_FILENO, 0, false, PLAIN}, /* AUX */
+    {STDERR_FILENO, 0, false, PLAIN}, /* PRN */
     [5 ... HANDLE_COUNT - 1] = {.fd = -1},
 };
 
@@ -87,7 +88,7 @@ static int open_file(uint8_t ah)
         int fd = open(HOST_NULL_DEVICE, O_RDWR);
         if (fd < 0)
             return host_error();
-        handles[slot] = (struct handle){fd, 0x80c0, true, false};
+        handles[slot] = (struct handle){fd, 0x80c0, true, PLAIN};
         wregs[AX] = slot;
         return 0;
     }
@@ -99,7 +100,7 @@ static int open_file(uint8_t ah)
         int fd = backend_audio() & AUDIO_PCM ? open(HOST_NULL_DEVICE, O_RDONLY) : -1;
         if (fd < 0)
             return 2;
-        handles[slot] = (struct handle){fd, 2, true, true};
+        handles[slot] = (struct handle){fd, 2, true, VOICE};
         voice_position = 0;
         wregs[AX] = slot;
         return 0;
@@ -123,7 +124,7 @@ static int open_file(uint8_t ah)
     }
     /* dos_path resolves C: relative to cwd and D: under absolute TPC_DIR. */
     unsigned drive = path[0] == '.' ? 2 : 3;
-    handles[slot] = (struct handle){fd, drive, true, false};
+    handles[slot] = (struct handle){fd, drive, true, PLAIN};
     wregs[AX] = slot;
     return 0;
 }
@@ -149,7 +150,7 @@ static int duplicate(struct handle *source, bool force)
             return host_error();
         if (dest->fd >= 0)
             close_file(dest);
-        *dest = (struct handle){fd, source->info, true, source->voice};
+        *dest = (struct handle){fd, source->info, true, source->kind};
     }
     if (!force)
         wregs[AX] = target;
@@ -170,7 +171,7 @@ static int transfer(struct handle *h, bool writing)
         return 0;
     }
 
-    if (h->voice) {
+    if (h->kind == VOICE) {
         if (writing)
             return 5;
         size_t left = VOICE_SIZE - voice_position;
@@ -180,6 +181,17 @@ static int transfer(struct handle *h, bool writing)
             SetMemB(DS, wregs[DX] + i, voice_file[voice_position++]);
         wregs[AX] = count;
         return 0;
+    }
+
+    if (h->kind == CONSOLE) {
+        if (!writing && dos_line(h->fd, count))
+            return 0;
+        if (writing && video_console(h->fd)) {
+            for (size_t i = 0; i < count; ++i)
+                video_teletype(GetMemB(DS, wregs[DX] + i), 1);
+            wregs[AX] = count;
+            return 0;
+        }
     }
 
     /* A single transfer can span the wrap at physical address 100000h. */
@@ -208,7 +220,7 @@ static int seek_file(struct handle *h, uint8_t origin)
         return 1;
     int32_t offset = ((uint32_t)wregs[CX] << 16) | wregs[DX];
     off_t pos;
-    if (h->voice) {
+    if (h->kind == VOICE) {
         pos = offset + (int[]){0, voice_position, VOICE_SIZE}[origin];
         if (pos < 0)
             return 25;
@@ -283,7 +295,7 @@ static int ioctl_service(struct handle *h, uint8_t function)
                 return host_error();
             ready = pos < st.st_size ? 0xff : 0;
         } else if (h->fd == STDIN_FILENO) {
-            ready = host_input_ready() ? 0xff : 0;
+            ready = dos_key_ready() ? 0xff : 0;
         }
         SetModRMRegB(0, ready);
         return 0;

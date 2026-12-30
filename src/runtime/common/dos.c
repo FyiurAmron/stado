@@ -21,6 +21,10 @@ static _Noreturn void interrupt_error(uint8_t n, const char *why)
 
 static void put_byte(uint8_t n, uint8_t c)
 {
+    if (video_console(STDOUT_FILENO)) {
+        video_teletype(c, n == 0x21);
+        return;
+    }
     ssize_t count;
     do {
         count = write(STDOUT_FILENO, &c, 1);
@@ -29,15 +33,27 @@ static void put_byte(uint8_t n, uint8_t c)
         interrupt_error(n, "console output failed");
 }
 
+static void put_text(const char *text)
+{
+    while (*text)
+        put_byte(0x21, *text++);
+}
+
 static int pending = EOF;
 
 static int bios_key(int peek);
 
-/* DOS status on redirected stdin is always idle. Once the mouse is in use,
-   the backend separates its reports from keys. */
-static int key_ready(void)
+/* The backend has the keys once there is a window. While the mouse is in use,
+   it separates them from its reports. */
+static int backend_keys(void)
 {
-    if (mouse_active())
+    return mouse_active() || (backend_window() && isatty(STDIN_FILENO));
+}
+
+/* DOS status on redirected stdin is always idle. */
+int dos_key_ready(void)
+{
+    if (backend_keys())
         return bios_key(1) != EOF;
     return pending != EOF || host_input_ready();
 }
@@ -55,7 +71,7 @@ static int dos_key(void)
 
 static int read_key(void)
 {
-    if (pending != EOF || mouse_active())
+    if (pending != EOF || backend_keys())
         return dos_key();
     uint8_t c;
     ssize_t count;
@@ -124,6 +140,40 @@ static int key_wait(uint8_t n)
     return 1;
 }
 
+/* DOS lets the user edit a line from CON, then hands it out in parts. Return
+   zero if FD does not read from a window. */
+int dos_line(int fd, uint16_t count)
+{
+    enum { LIMIT = 127 };
+    static uint8_t line[LIMIT + 2];
+    static unsigned size, taken;
+    if (!backend_window() || !isatty(fd))
+        return 0;
+    while (!size || line[size - 1] != '\n') {
+        if (!key_wait(0x21))
+            return 1;
+        uint8_t c = bios_key(0);
+        if (c == '\r') {
+            line[size++] = '\r';
+            line[size++] = '\n';
+            put_text("\r\n");
+        } else if (c == 8 && size) {
+            --size;
+            put_text("\b \b");
+        } else if (c >= ' ' && size < LIMIT) {
+            line[size++] = c;
+            put_byte(0x21, c);
+        }
+    }
+    unsigned n = 0;
+    while (n < count && taken < size)
+        SetMemB(DS, wregs[DX] + n++, line[taken++]);
+    if (taken == size)
+        size = taken = 0;
+    wregs[AX] = n;
+    return 1;
+}
+
 static void dos_service(void)
 {
     uint8_t ah = wregs[AX] >> 8;
@@ -146,7 +196,7 @@ static void dos_service(void)
         return;
     case 0x01:
     case 0x08:
-        if (mouse_active() && !key_wait(0x21))
+        if (backend_keys() && !key_wait(0x21))
             return;
         SetModRMRegB(0, read_key());
         if (ah == 1)
@@ -155,7 +205,7 @@ static void dos_service(void)
     case 0x02:
     case 0x06:
         if (ah == 6 && dl == 0xff) {
-            int key = key_ready() ? read_key() : EOF;
+            int key = dos_key_ready() ? read_key() : EOF;
             ZF = key == EOF;
             SetModRMRegB(0, ZF ? 0 : key);
         } else {
@@ -188,7 +238,7 @@ static void dos_service(void)
         return;
     case 0x0b:
         SetModRMRegB(0, (video_graphics() ? bios_key(1) != EOF :
-                         bios_buffer(1) != EOF || key_ready()) ? 0xff : 0);
+                         bios_buffer(1) != EOF || dos_key_ready()) ? 0xff : 0);
         return;
     default:
         if (!dos_files(ah) && !dos_paths(ah) && !dos_system(ah))

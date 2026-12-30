@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "backend.h"
 #include "host.h"
 
 #include <time.h>
@@ -159,6 +160,7 @@ static int sample_clock(struct timespec *now, struct tm *local)
     tick_part = scaled % day * 65536 / day;
     SetMemAbsW(0x46c, ticks);
     SetMemAbsW(0x46e, ticks >> 16);
+    backend_update(); /* programs print, then wait by the clock */
     return 1;
 }
 

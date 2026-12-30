@@ -1,3 +1,7 @@
+/* The terminal is the only screen. */
+int backend_window(void) { return 0; }
+void backend_update(void) {}
+
 /* No FM synthesis or game port on either console backend. */
 void backend_opl(uint8_t reg, uint8_t value) { (void)reg; (void)value; }
 int backend_joystick(int16_t axes[2], uint8_t *buttons)

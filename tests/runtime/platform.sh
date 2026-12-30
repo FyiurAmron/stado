@@ -78,7 +78,9 @@ backend_scan
 backend_shift
 backend_speaker
 backend_tone
+backend_update
 backend_wait
+backend_window
 EOF
 echo original > ORIGINAL
 ln ORIGINAL LINK.BIN

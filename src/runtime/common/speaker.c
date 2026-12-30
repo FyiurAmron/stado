@@ -107,6 +107,17 @@ static void drive(int level, uint64_t delay)
     cone.rise = delay ? ns + delay : 0;
 }
 
+/* As long as the BIOS beeps, but the program goes on. */
+void speaker_beep(void)
+{
+    int16_t wave[BATCH];
+    for (unsigned n = 0; n < SPEAKER_RATE / 2;) {
+        for (unsigned i = 0; i < BATCH; ++i, ++n)
+            wave[i] = n * 2 * 896 / SPEAKER_RATE & 1 ? SWING / 2 : -SWING / 2;
+        backend_speaker(wave, BATCH);
+    }
+}
+
 uint8_t speaker_read(void) { return port; }
 
 void speaker_write(uint8_t value)

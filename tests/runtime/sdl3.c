@@ -11,6 +11,7 @@
 #ifndef _WIN32
 #include <pty.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -465,6 +466,59 @@ static void pad_keys(void)
     exit(0);
 }
 
+static unsigned dos(unsigned ax, unsigned bx, unsigned cx, unsigned dx)
+{
+    wregs[AX] = ax;
+    wregs[BX] = bx;
+    wregs[CX] = cx;
+    wregs[DX] = dx;
+    dos_interrupt(0x21);
+    return wregs[AX];
+}
+
+static uint16_t cell(unsigned row, unsigned column)
+{
+    return GetMemAbsW(PAGE + 2 * (row * COLS + column));
+}
+
+static void type(unsigned row, unsigned column, const char *text)
+{
+    SetMemAbsW(0x450, row << 8 | column);
+    while (*text)
+        video_teletype(*text++, 1);
+}
+
+/* DOSBox-X gives the same cells and cursor positions, except that its new line
+   takes the attribute at the old cursor. This follows IBM's BIOS listing. */
+static void teletype(void)
+{
+    for (unsigned i = 0; i < ROWS * COLS; ++i)
+        SetMemAbsW(PAGE + 2 * i, (i & 127) << 8 | ' ');
+    /* Characters keep the attribute of their cell. */
+    type(0, 0, "Hello\r\nTab\tX");
+    assert(cell(0, 4) == 0x046f && cell(1, 8) == 0x5858 && GetMemAbsW(0x450) == 0x109);
+    type(5, 78, "12345");
+    assert(cell(5, 79) == 0x5f32 && cell(6, 2) == 0x6235 && GetMemAbsW(0x450) == 0x603);
+    type(10, 2, "\b\b\bb");
+    assert(cell(10, 0) == 0x2062 && GetMemAbsW(0x450) == 0xa01);
+    type(13, 75, "\te");
+    assert(cell(14, 0) == 0x6065 && GetMemAbsW(0x450) == 0xe01);
+    SetMemAbsW(0x450, 0xe06);
+    video_teletype('\t', 0); /* the BIOS has a glyph for it */
+    assert(cell(14, 6) == 0x6609 && GetMemAbsW(0x450) == 0xe07);
+    /* The last column of the last line scrolls at once. */
+    uint16_t below = cell(6, 2);
+    type(24, 78, "12");
+    assert(cell(5, 2) == below && cell(23, 79) == 0x4f32 && GetMemAbsW(0x450) == 0x1800);
+    assert(cell(24, 0) == 0x0020 && cell(24, 79) == 0x0020);
+    SetMemAbsW(PAGE + 2 * (24 * COLS + 40), 0x1e20);
+    type(24, 40, "\n");
+    assert(cell(24, 0) == 0x1e20 && cell(24, 79) == 0x1e20 && GetMemAbsW(0x450) == 0x1828);
+    /* Text at a cursor hidden below the screen is not lost. */
+    type(25, 0, "h");
+    assert(cell(24, 0) == 0x1e68 && GetMemAbsW(0x450) == 0x1801);
+}
+
 /* Look at the first column of a character in the middle of the window. Double
    lines pass there. BEh is a letter unless a line leads to it. */
 static void lines(void)
@@ -485,43 +539,177 @@ static void lines(void)
 }
 
 #ifndef _WIN32
-/* End a program in one of three ways. Its last text screen is the terminal's
-   to keep, unless the user closed the window or it shows graphics. */
-enum { DONE, CLOSED, GRAPHICS };
-static void ending(int how, const char *expected)
+/* Run PART on a terminal of its own and return what it leaves there. */
+static const char *on_terminal(void (*part)(int), int argument, const char *typed)
 {
+    static char out[4096];
     int terminal, status;
     pid_t child = forkpty(&terminal, NULL, NULL, NULL);
     assert(child >= 0);
     if (!child) {
-        wregs[AX] = 3;
-        dos_interrupt(0x10);
-        static const char text[] = "No \x9d\xbe.MOD \xd4\xd1\xbe";
-        for (unsigned i = 0; text[i]; ++i)
-            SetMemW(ES, 3 * 160 + i * 2, 0x700 | (uint8_t)text[i]);
-        SetMemW(ES, 5 * 160 + 4, 0x7df); /* half block */
-        if (how == CLOSED) {
-            SDL_Event event = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED};
-            assert(SDL_PushEvent(&event));
-            key(0);
-        }
-        if (how == GRAPHICS) {
-            wregs[AX] = 0x93; /* leave the memory alone */
-            dos_interrupt(0x10);
-            video_present();
-        }
-        wregs[AX] = 0x4c00;
-        dos_interrupt(0x21);
+        alarm(10);
+        /* An echo of the typed keys could land amid the output. */
+        struct termios mode;
+        assert(!tcgetattr(STDIN_FILENO, &mode));
+        mode.c_lflag &= ~ECHO;
+        assert(!tcsetattr(STDIN_FILENO, TCSANOW, &mode));
+        part(argument);
+        dos(0x4c00, 0, 0, 0);
     }
-    char out[4096] = "";
+    assert(write(terminal, typed, strlen(typed)) == (ssize_t)strlen(typed));
     ssize_t size = 0, count;
     while ((count = read(terminal, out + size, sizeof out - 1 - size)) > 0)
         size += count;
+    out[size] = 0;
     close(terminal);
-    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(waitpid(child, &status, 0) == child);
+    if (!WIFEXITED(status) || WEXITSTATUS(status))
+        fprintf(stderr, "Unexpected end on a terminal: %s\n", out);
+    assert(WIFEXITED(status) && !WEXITSTATUS(status));
+    return out;
+}
+
+static void expect(const char *out, const char *expected)
+{
     if (strcmp(out, expected))
-        fprintf(stderr, "Unexpected text after ending %d: %s\n", how, out);
+        fprintf(stderr, "Unexpected text on a terminal: %s\n", out);
     assert(!strcmp(out, expected));
+}
+
+/* End a program in one of three ways. Its last text screen is the terminal's
+   to keep, unless the user closed the window or it shows graphics. */
+enum { DONE, CLOSED, GRAPHICS };
+static void ending(int how)
+{
+    wregs[AX] = 3;
+    dos_interrupt(0x10);
+    static const char text[] = "No \x9d\xbe.MOD \xd4\xd1\xbe";
+    for (unsigned i = 0; text[i]; ++i)
+        SetMemW(ES, 3 * 160 + i * 2, 0x700 | (uint8_t)text[i]);
+    SetMemW(ES, 5 * 160 + 4, 0x7df); /* half block */
+    if (how == CLOSED) {
+        SDL_Event event = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED};
+        assert(SDL_PushEvent(&event));
+        key(0);
+    }
+    if (how == GRAPHICS) {
+        wregs[AX] = 0x93; /* leave the memory alone */
+        dos_interrupt(0x10);
+        video_present();
+    }
+}
+
+/* Text and keys belong to the terminal until something opens a window. */
+static void prompt(int unused)
+{
+    (void)unused;
+    sregs[DS] = 0x3000;
+    strcpy((char *)mem + 0x30000, "Press a key$");
+    dos(0x0900, 0, 0, 0);
+    assert((key(0) & 255) == 'k' && (dos(0x0700, 0, 0, 0) & 255) == 'l');
+    assert(!SDL_WasInit(SDL_INIT_VIDEO));
+}
+
+static void push_text(const char *text)
+{
+    SDL_Event event = {.type = SDL_EVENT_TEXT_INPUT};
+    event.text.text = text;
+    assert(SDL_PushEvent(&event));
+}
+
+static void push_key(SDL_Keycode code)
+{
+    SDL_Event event = {.key = {.type = SDL_EVENT_KEY_DOWN, .key = code}};
+    assert(SDL_PushEvent(&event));
+}
+
+static unsigned read_line(unsigned count)
+{
+    memset(mem + 0x30100, 0, 16);
+    return dos(0x3f00, 0, count, 0x100);
+}
+
+/* Then DOS prints, echoes and reads there. */
+static void console(int unused)
+{
+    (void)unused;
+    wregs[AX] = 3;
+    dos_interrupt(0x10);
+    sregs[DS] = 0x3000;
+    char *text = (char *)mem + 0x30000, *line = (char *)mem + 0x30100;
+    strcpy(text, "\aOne\t$Two\xb3");
+    dos(0x0900, 0, 0, 0);
+    dos(0x4000, 1, 2, 6);
+    assert(wregs[AX] == 2);
+    dos(0x4000, 2, 2, 8);
+    dos(0x0200, 0, 0, '3');
+    dos(0x0600, 0, 0, '4');
+    wregs[AX] = '5';
+    dos_interrupt(0x29);
+    wregs[AX] = 0x0e36;
+    dos_interrupt(0x10);
+    assert(!memcmp(mem + PAGE, "O\7n\7e\7 \7 \7 \7 \7 \7T\7w\7o\7\xb3\7" "3\7" "4\7" "5\7" "6\7 \7", 34));
+    assert(GetMemAbsW(0x450) == 16);
+    /* Single keys, with a status check and an echo */
+    assert(!(dos(0x0b00, 0, 0, 0) & 255));
+    push_text("abc");
+    assert((dos(0x0b00, 0, 0, 0) & 255) == 0xff && (dos(0x0800, 0, 0, 0) & 255) == 'a');
+    assert((dos(0x0100, 0, 0, 0) & 255) == 'b' && (dos(0x0600, 0, 0, 255) & 255) == 'c' && !ZF);
+    dos(0x0600, 0, 0, 255);
+    assert(ZF && cell(0, 16) == 0x762 && GetMemAbsW(0x450) == 17);
+    /* A line that is corrected, and taken in two parts */
+    SetMemAbsW(0x450, 0x200);
+    push_key(SDLK_BACKSPACE);
+    push_text("xyz");
+    push_key(SDLK_BACKSPACE);
+    push_key(SDLK_UP);
+    push_text("\xc5\x81");
+    push_key(SDLK_RETURN);
+    assert(read_line(2) == 2 && !CF && !strcmp(line, "xy"));
+    assert(read_line(16) == 3 && !strcmp(line, "\x9d\r\n"));
+    assert(cell(2, 2) == 0x79d && cell(2, 3) == 0x720 && GetMemAbsW(0x450) == 0x300);
+    /* A timer tick can interrupt it. */
+    SetMemAbsW(4 * 0x1c, 0x123);
+    SetMemAbsW(4 * 0x1c + 2, 0x4000);
+    irq_image = 1;
+    push_text("t");
+    sregs[CS] = 0x5000;
+    ip = 5;
+    unsigned ticks = 0;
+    for (read_line(16); sregs[CS] != 0x5000; ++ticks) {
+        assert(sregs[CS] == 0x4000 && ip == 0x123 && wregs[AX] == 0x3f00);
+        if (ticks == 1)
+            push_key(SDLK_RETURN);
+        ip = PopWord();
+        sregs[CS] = PopWord();
+        do_popf();
+        assert(dos_vector());
+    }
+    assert(ticks >= 2 && wregs[AX] == 3 && !strcmp(line, "t\r\n") && ip == 5);
+    irq_image = 0;
+    SetMemAbsW(4 * 0x1c + 2, 0);
+}
+
+/* Text also shows if the program only waits for a while after it. */
+static void waiting(int unused)
+{
+    (void)unused;
+    wregs[AX] = 3;
+    dos_interrupt(0x10);
+    key(1); /* draws the empty page */
+    assert(!shown(1, 1));
+    sregs[DS] = 0x3000;
+    memset(mem + 0x30000, 0xdb, 4 * COLS);
+    dos(0x4000, 1, 4 * COLS, 0);
+    Uint64 deadline = SDL_GetTicks() + 1000;
+    while (!shown(1, 1) && SDL_GetTicks() < deadline) {
+        wregs[AX] = 0;
+        dos_interrupt(0x1a);
+    }
+    assert(shown(1, 1) == 0xaaaaaa);
+    wregs[AX] = 0x93;
+    dos_interrupt(0x10);
+    video_present();
 }
 #endif
 
@@ -529,6 +717,9 @@ void tpc_run(void)
 {
     /* A console-only compiler must not create an SDL window at startup. */
     assert(!SDL_WasInit(SDL_INIT_VIDEO));
+#ifndef _WIN32
+    assert(strstr(on_terminal(prompt, 0, "kl"), "Press a key"));
+#endif
     sregs[ES] = 0xb800;
     SetMemW(ES, 0, 0x1f41);
     int count = 0;
@@ -543,9 +734,13 @@ void tpc_run(void)
     if (getenv("STADO_PAD_SOUTH"))
         pad_keys();
 #ifndef _WIN32
-    ending(DONE, "No \u0141\u017c.MOD \u2558\u2564\u255b\r\n\r\n  \u2580\r\n");
-    ending(CLOSED, "");
-    ending(GRAPHICS, "");
+    expect(on_terminal(ending, DONE, ""),
+           "No \u0141\u017c.MOD \u2558\u2564\u255b\r\n\r\n  \u2580\r\n");
+    expect(on_terminal(ending, CLOSED, ""), "");
+    expect(on_terminal(ending, GRAPHICS, ""), "");
+    expect(on_terminal(console, 0, ""),
+           "One     Two\u25023456b\r\n\r\nxy\u0141\r\nt\r\n");
+    expect(on_terminal(waiting, 0, ""), "");
 #endif
     lines();
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};
@@ -639,6 +834,7 @@ void tpc_run(void)
     wregs[AX] = 3;
     dos_interrupt(0x10);
     assert(mem[0x449] == 3);
+    teletype();
     port_out(0x61, 3);
     port_out(0x43, 0xb6);
     port_out(0x42, 0x98);

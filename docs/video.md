@@ -4,6 +4,10 @@ Graphics need `--backend sdl3`. Console backends exit with a diagnostic at
 the first frame. Every resolution fills a 4:3 area with nearest scaling.
 [Settings](config.md) cover fullscreen, window size, aspect and the xBR filter.
 
+The `sdl3` window opens when a program first does more than print and read
+keys. From then on, text printed through DOS appears there and DOS prompts take
+their keys from there, unless they are redirected.
+
 When a program ends in text mode, `sdl3` prints its last screen to the terminal.
 On Windows, a console opened only for the runner closes once the window is in
 use, or waits for a key if the program ends before that. With `console = keep`,

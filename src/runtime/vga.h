@@ -56,6 +56,8 @@ int video_graphics(void);
 void video_present(void);
 void video_refresh(void);
 void video_cursor(unsigned cell);
+int video_console(int fd); /* a window shows the console text written to it */
+void video_teletype(uint8_t c, int tabs);
 extern int video_terminal;
 
 /* interrupts.c */

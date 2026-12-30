@@ -24,7 +24,8 @@ blocks 1-8 with 8-bit samples or Creative ADPCM; stereo plays as mono.
 
 Programs can also play samples by moving the speaker cone, with bit 1 of port
 `61h` or one-shot pulses of timer 2. The runtime integrates those to 48 kHz
-over guest time and catches up on late timer ticks.
+over guest time and catches up on late timer ticks. A BEL character printed to
+the window beeps for half a second.
 
 AdLib uses [Nuked OPL3 1.8](https://github.com/nukeykt/Nuked-OPL3/tree/267ec689abd2792469698a85bec1ebb4d57254ce)
 in OPL2 compatibility mode. The runtime handles timer status and waveform

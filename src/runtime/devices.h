@@ -22,6 +22,7 @@ uint8_t speaker_read(void);
 void speaker_write(uint8_t value);    /* port 61h */
 void speaker_control(uint8_t value);  /* port 43h, counter 2 */
 void speaker_count(uint8_t value);    /* port 42h */
+void speaker_beep(void);              /* for BEL */
 /* Built-in Sound Blaster voice driver. */
 #define VOICE_DRIVER "CT-VOICE.DRV"
 enum { VOICE_SIZE = 64 };

@@ -10,6 +10,11 @@ enum { COLS = 80, ROWS = 25, PAGE = 0xb8000 };
 int backend_init(void);
 void backend_cursor(unsigned cell);
 void backend_cell(unsigned cell, uint16_t value);
+/* Nonzero once the text page has a window of its own. Console text and keys
+   belong there then, unless they are redirected. */
+int backend_window(void);
+/* Show text that is held back to limit the frame rate. */
+void backend_update(void);
 void backend_tone(uint16_t divisor);
 /* Queue samples of the speaker cone, driven without a tone. A full step of
    the cone is 16384. */

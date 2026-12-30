@@ -373,6 +373,14 @@ void backend_cell(unsigned cell, uint16_t value)
     present(false);
 }
 
+int backend_window(void) { return window != NULL; }
+
+void backend_update(void)
+{
+    if (window)
+        present(false);
+}
+
 static _Noreturn void quit(void)
 {
     closed = true;
@@ -481,9 +489,15 @@ int backend_scan(void)
     return 0;
 }
 
+/* A program that has only used the terminal so far also reads its keys there. */
+static bool terminal_keys(void)
+{
+    return !interactive || (!window && isatty(0) && isatty(1));
+}
+
 int backend_wait(void)
 {
-    if (!interactive)
+    if (terminal_keys())
         return host_wait();
     SDL_WaitEventTimeout(NULL, 1);
     return 1;
@@ -509,7 +523,7 @@ int backend_shift(void)
 
 int backend_key(int peek)
 {
-    if (!interactive)
+    if (terminal_keys())
         return host_bios_key(peek);
     open_window();
     close_console(!peek);

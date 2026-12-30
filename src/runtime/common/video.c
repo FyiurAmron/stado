@@ -3,6 +3,7 @@
 #include "devices.h"
 #include "vga.h"
 #include <stdio.h>
+#include <unistd.h>
 
 int video_terminal;
 static int next_cell = -1;
@@ -37,8 +38,10 @@ void video_present(void)
 void video_refresh(void)
 {
     static uint64_t next;
-    if (!video_graphics() && !text_frames())
+    if (!video_graphics() && !text_frames()) {
+        backend_update();
         return;
+    }
     uint64_t ns = clock_ns();
     if (ns < next)
         return;
@@ -95,10 +98,10 @@ void video_byte(unsigned offset)
         video_write(offset / 2, GetMemAbsW(PAGE + (offset & ~1u)));
 }
 
-static void scroll(int down, int count)
+static void scroll(int down, int count, uint16_t from, uint16_t to, uint8_t attribute)
 {
-    int left = wregs[CX] & 255, top = wregs[CX] >> 8;
-    int right = wregs[DX] & 255, bottom = wregs[DX] >> 8;
+    int left = from & 255, top = from >> 8;
+    int right = to & 255, bottom = to >> 8;
     if (right >= COLS || bottom >= ROWS || left > right || top > bottom)
         return;
     int height = bottom - top + 1;
@@ -108,7 +111,7 @@ static void scroll(int down, int count)
         int y = down ? bottom - n : top + n;
         int src = down ? y - count : y + count;
         for (int x = left; x <= right; ++x) {
-            uint16_t v = (wregs[BX] & 0xff00) | ' ';
+            uint16_t v = attribute << 8 | ' ';
             if (src >= top && src <= bottom)
                 v = GetMemAbsW(PAGE + 2 * (src * COLS + x));
             int cell = y * COLS + x;
@@ -122,6 +125,57 @@ static void scroll(int down, int count)
     next_cell = -1;
     if (!video_terminal)
         putchar('\n');
+}
+
+/* Text output in graphics modes is not supported. It stays in the terminal. */
+int video_console(int fd)
+{
+    return backend_window() && !video_graphics() && isatty(fd);
+}
+
+/* INT 10h AH=0Eh. Characters keep the attribute of their cell, and a new line
+   at the bottom takes the one at the new cursor. DOS also expands tabs. */
+void video_teletype(uint8_t c, int tabs)
+{
+    if (c == '\t' && tabs) {
+        do
+            video_teletype(' ', 0);
+        while (mem[0x450] & 7);
+        return;
+    }
+    unsigned column = mem[0x450], row = mem[0x451];
+    if (row >= ROWS) /* programs hide the cursor there */
+        row = ROWS - 1;
+    unsigned cell = row * COLS + column;
+    uint16_t v = (GetMemAbsW(PAGE + 2 * cell) & 0xff00) | c;
+    switch (c) {
+    case 7:
+        speaker_beep();
+        return;
+    case 8:
+        column -= column > 0;
+        break;
+    case '\n':
+        ++row;
+        break;
+    case '\r':
+        column = 0;
+        break;
+    default:
+        SetMemAbsW(PAGE + 2 * cell, v);
+        video_write(cell, v);
+        if (++column >= COLS) {
+            column = 0;
+            ++row;
+        }
+    }
+    int full = row == ROWS;
+    row -= full;
+    cell = row * COLS + column;
+    SetMemAbsW(0x450, row << 8 | column);
+    if (full)
+        scroll(0, 1, 0, (ROWS - 1) << 8 | (COLS - 1), GetMemAbsB(PAGE + 2 * cell + 1));
+    video_cursor(cell);
 }
 
 static int set_mode(uint8_t al)
@@ -333,7 +387,7 @@ int video_service(uint8_t ah)
         wregs[CX] = GetMemAbsW(0x460);
         break;
     case 6: case 7:
-        scroll(ah == 7, al);
+        scroll(ah == 7, al, wregs[CX], wregs[DX], wregs[BX] >> 8);
         break;
     case 8:
         wregs[AX] = GetMemAbsW(PAGE + 2 * cell);

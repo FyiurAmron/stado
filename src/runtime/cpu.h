@@ -39,6 +39,8 @@ void dos_interrupt(uint8_t n);
 int dos_vector(void);
 void dos_overlay(uint32_t name, uint32_t args);
 int dos_files(uint8_t ah);
+int dos_key_ready(void);
+int dos_line(int fd, uint16_t count);
 int dos_system(uint8_t ah);
 void bios_refresh_ticks(void);
 uint16_t bios_timer(void);

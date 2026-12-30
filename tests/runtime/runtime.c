@@ -738,6 +738,19 @@ static void cone(int pulses)
     video_terminal = terminal;
 }
 
+/* The BIOS beeps for half a second at 896 Hz and leaves the cursor alone. */
+static void bell(void)
+{
+    uint16_t cursor = GetMemAbsW(0x450);
+    unsigned edges = 0;
+    moved = 0;
+    video_teletype(7, 1);
+    for (unsigned i = 1; i < moved; ++i)
+        edges += (moves[i] ^ moves[i - 1]) < 0;
+    assert(moved >= SPEAKER_RATE / 2 && moved < SPEAKER_RATE / 2 + 200);
+    assert(edges >= 895 && edges <= 900 && GetMemAbsW(0x450) == cursor);
+}
+
 int main(void)
 {
     cpu();
@@ -753,5 +766,6 @@ int main(void)
     waits();
     cone(0);
     cone(1);
+    bell();
     puts("Native CPU, arithmetic, string, clock and video tests passed.");
 }
