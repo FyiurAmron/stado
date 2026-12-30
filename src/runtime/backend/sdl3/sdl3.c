@@ -29,11 +29,13 @@ static struct {
     SDL_AtomicInt done;
 } pcm;
 static uint16_t cells[ROWS * COLS];
+static uint8_t shapes[0x30][12]; /* CP437 blocks and lines from B0h */
 static unsigned cursor;
 static bool interactive, dirty, graphics, toggle;
 static Uint64 last_frame;
 
 static void open_window(void);
+static Uint32 unicode(unsigned cell);
 #include "pad.h"
 #include "terminal.h"
 
@@ -139,6 +141,9 @@ static void open_window(void)
         !SDL_StartTextInput(window))
         fail("text window");
     pad_changed = true; /* open the pad if it drives keys */
+    for (unsigned i = 0; i < SDL_arraysize(shapes); ++i)
+        for (int y = 0; y < 12; ++y)
+            shapes[i][y] = line_pixels(0xb0 + i, y, 12);
 }
 
 static void present_graphics(void)
@@ -212,26 +217,56 @@ static void rect(int x, int y, int w, int h)
     SDL_RenderFillRect(renderer, &r);
 }
 
+/* CP852 characters from 80h */
+static const uint16_t high[] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x016f, 0x0107, 0x00e7,
+    0x0142, 0x00eb, 0x0150, 0x0151, 0x00ee, 0x0179, 0x00c4, 0x0106,
+    0x00c9, 0x0139, 0x013a, 0x00f4, 0x00f6, 0x013d, 0x013e, 0x015a,
+    0x015b, 0x00d6, 0x00dc, 0x0164, 0x0165, 0x0141, 0x00d7, 0x010d,
+    0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x0104, 0x0105, 0x017d, 0x017e,
+    0x0118, 0x0119, 0x00ac, 0x017a, 0x010c, 0x015f, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00c1, 0x00c2, 0x011a,
+    0x015e, 0x2563, 0x2551, 0x2557, 0x255d, 0x017b, 0x017c, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x0102, 0x0103,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x00a4,
+    0x0111, 0x0110, 0x010e, 0x00cb, 0x010f, 0x0147, 0x00cd, 0x00ce,
+    0x011b, 0x2518, 0x250c, 0x2588, 0x2584, 0x0162, 0x016e, 0x2580,
+    0x00d3, 0x00df, 0x00d4, 0x0143, 0x0144, 0x0148, 0x0160, 0x0161,
+    0x0154, 0x00da, 0x0155, 0x0170, 0x00fd, 0x00dd, 0x0163, 0x00b4,
+    0x00ad, 0x02dd, 0x02db, 0x02c7, 0x02d8, 0x00a7, 0x00f7, 0x00b8,
+    0x00b0, 0x00a8, 0x02d9, 0x0171, 0x0158, 0x0159, 0x25a0, 0x00a0,
+};
+
+/* The CP437 blocks and lines */
+static const uint16_t lines[SDL_arraysize(shapes)] = {
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+    0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+};
+
+/* CP852 has letters in place of some lines. Only the Polish ones have glyphs
+   here, at BDh and BEh. Those are lines too if another one leads to them. */
+static bool is_line(unsigned cell)
+{
+    uint8_t c = cells[cell];
+    if (c < 0xb0 || c > 0xdf)
+        return false;
+    return (c != 0xbd && c != 0xbe) || (cell % COLS && line_joins((uint8_t)cells[cell - 1]));
+}
+
+static Uint32 unicode(unsigned cell)
+{
+    uint8_t c = cells[cell];
+    if (is_line(cell))
+        return lines[c - 0xb0];
+    return c < 32 || c == 127 ? ' ' : c < 128 ? c : high[c - 128];
+}
+
 static uint8_t cp852(Uint32 ch)
 {
-    static const uint16_t high[] = {
-        0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x016f, 0x0107, 0x00e7,
-        0x0142, 0x00eb, 0x0150, 0x0151, 0x00ee, 0x0179, 0x00c4, 0x0106,
-        0x00c9, 0x0139, 0x013a, 0x00f4, 0x00f6, 0x013d, 0x013e, 0x015a,
-        0x015b, 0x00d6, 0x00dc, 0x0164, 0x0165, 0x0141, 0x00d7, 0x010d,
-        0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x0104, 0x0105, 0x017d, 0x017e,
-        0x0118, 0x0119, 0x00ac, 0x017a, 0x010c, 0x015f, 0x00ab, 0x00bb,
-        0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00c1, 0x00c2, 0x011a,
-        0x015e, 0x2563, 0x2551, 0x2557, 0x255d, 0x017b, 0x017c, 0x2510,
-        0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x0102, 0x0103,
-        0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x00a4,
-        0x0111, 0x0110, 0x010e, 0x00cb, 0x010f, 0x0147, 0x00cd, 0x00ce,
-        0x011b, 0x2518, 0x250c, 0x2588, 0x2584, 0x0162, 0x016e, 0x2580,
-        0x00d3, 0x00df, 0x00d4, 0x0143, 0x0144, 0x0148, 0x0160, 0x0161,
-        0x0154, 0x00da, 0x0155, 0x0170, 0x00fd, 0x00dd, 0x0163, 0x00b4,
-        0x00ad, 0x02dd, 0x02db, 0x02c7, 0x02d8, 0x00a7, 0x00f7, 0x00b8,
-        0x00b0, 0x00a8, 0x02d9, 0x0171, 0x0158, 0x0159, 0x25a0, 0x00a0,
-    };
     if (ch < 128)
         return ch;
     for (unsigned i = 0; i < SDL_arraysize(high); ++i)
@@ -240,9 +275,27 @@ static uint8_t cp852(Uint32 ch)
     return '?';
 }
 
+/* Fill runs of pixels, over as many equal rows as there are. */
+static void draw(int x, int y, const uint8_t rows[12])
+{
+    SDL_FRect runs[12 * 4];
+    int count = 0;
+    for (int top = 0, bottom; top < 12; top = bottom) {
+        for (bottom = top + 1; bottom < 12 && rows[bottom] == rows[top]; ++bottom)
+            ;
+        for (int left = 0, right; left < 8; left = right + 1) {
+            for (right = left; right < 8 && rows[top] << right & 0x80; ++right)
+                ;
+            if (right > left)
+                runs[count++] = (SDL_FRect){x + left, y + top, right - left, bottom - top};
+        }
+    }
+    SDL_RenderFillRects(renderer, runs, count);
+}
+
 /* SDL's built-in font is ASCII. Compose the Polish CP852 letters used
-   by BOMBKI and draw block elements on the full cell grid. */
-static void glyph(int x, int y, uint8_t c)
+   by BOMBKI and draw blocks and lines on the full cell grid. */
+static void glyph(int x, int y, unsigned cell)
 {
     static const struct { uint8_t code; char base, accent; } letters[] = {
         {0xa4,'A',','}, {0xa5,'a',','}, {0xa8,'E',','}, {0xa9,'e',','},
@@ -251,17 +304,11 @@ static void glyph(int x, int y, uint8_t c)
         {0x8d,'Z','\''}, {0xab,'z','\''}, {0xbd,'Z','.'}, {0xbe,'z','.'},
         {0x9d,'L','/'}, {0x88,'l','/'},
     };
+    uint8_t c = cells[cell];
     if (c <= 32 || c == 255)
         return;
-    if (c == 0xdb || c == 0xdc || c == 0xdf) {
-        rect(x, y + (c == 0xdc ? 6 : 0), 8, c == 0xdb ? 12 : 6);
-        return;
-    }
-    if (c >= 0xb0 && c <= 0xb2) {
-        for (int j = 0; j < 12; ++j)
-            for (int i = 0; i < 8; ++i)
-                if (((i + 2 * j) & 3) <= c - 0xb0)
-                    rect(x + i, y + j, 1, 1);
+    if (is_line(cell)) {
+        draw(x, y, shapes[c - 0xb0]);
         return;
     }
     char text[2] = {c < 127 ? c : '?', 0};
@@ -299,7 +346,7 @@ static void present(bool force)
             rect(x, y, 8, 12);
         }
         color((cells[i] >> 8) & 15);
-        glyph(x, y, cells[i]);
+        glyph(x, y, i);
         if (i == cursor)
             rect(x, y + 10, 8, 2);
     }

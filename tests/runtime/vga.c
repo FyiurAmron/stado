@@ -524,7 +524,7 @@ static void corners(void)
     };
     for (unsigned i = 0; i < sizeof shapes / sizeof *shapes; ++i)
         for (unsigned y = 0; y < 16; ++y)
-            assert(mem[vga_rom_font() + shapes[i].c * 16 + y] == shapes[i].rows[y]);
+            assert(line_pixels(shapes[i].c, y, 16) == shapes[i].rows[y]);
 }
 
 void tpc_run(void)

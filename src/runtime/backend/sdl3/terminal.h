@@ -36,23 +36,21 @@ static void leave_text(void)
     while (y < height && !text_width(y))
         ++y;
     for (; y < height; ++y) {
-        char line[COLS + 1] = "";
         int width = text_width(y);
-        for (int x = 0; x < width; ++x) {
-            uint8_t c = cells[y * COLS + x];
-            line[x] = c < 32 || c == 127 ? ' ' : c;
-        }
 #ifdef _WIN32
-        WCHAR wide[COLS + 2];
+        WCHAR line[COLS + 2];
         DWORD count;
-        width = MultiByteToWideChar(852, 0, line, width, wide, COLS);
-        wide[width++] = '\r';
-        wide[width++] = '\n';
-        WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), wide, width, &count, NULL);
+        for (int x = 0; x < width; ++x)
+            line[x] = unicode(y * COLS + x);
+        line[width++] = '\r';
+        line[width++] = '\n';
+        WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), line, width, &count, NULL);
 #else
-        char *text = SDL_iconv_string("UTF-8", "CP852", line, width);
-        puts(text ? text : line);
-        SDL_free(text);
+        char line[COLS * 3 + 1], *end = line;
+        for (int x = 0; x < width; ++x)
+            end = SDL_UCS4ToUTF8(unicode(y * COLS + x), end);
+        *end = 0;
+        puts(line);
 #endif
     }
 }

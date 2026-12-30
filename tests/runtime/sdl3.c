@@ -181,7 +181,7 @@ static void gamepad(void)
     assert(!backend_joystick(axes, &buttons));
 }
 
-/* Read a presented frame back. X and Y are eighths of the 4:3 picture. */
+/* Read a presented frame back. X and Y are eighths of the picture. */
 static Uint32 shown(int x, int y)
 {
     int count;
@@ -193,7 +193,7 @@ static Uint32 shown(int x, int y)
     SDL_RendererLogicalPresentation mode;
     assert(SDL_GetRenderLogicalPresentationRect(renderer, &view));
     assert(SDL_GetRenderLogicalPresentation(renderer, &w, &h, &mode));
-    assert(SDL_fabsf(view.w * 3 - view.h * 4) < 4);
+    assert(h == 300 || SDL_fabsf(view.w * 3 - view.h * 4) < 4);
     SDL_Rect at = {view.x + view.w * x / 8, view.y + view.h * y / 8, 1, 1};
     SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
     SDL_Surface *copy = SDL_RenderReadPixels(renderer, &at);
@@ -465,6 +465,25 @@ static void pad_keys(void)
     exit(0);
 }
 
+/* Look at the first column of a character in the middle of the window. Double
+   lines pass there. BEh is a letter unless a line leads to it. */
+static void lines(void)
+{
+    static const struct { uint8_t left, c; bool set; } cases[] = {
+        {' ', 0xcd, true}, {' ', 0xc4, false}, {0xcd, 0xbe, true}, {0xb9, 0xbe, false},
+        {' ', 0xb5, true}, {' ', 0xb1, false}, {' ', 0xb2, true}, {' ', 0xdd, true},
+        {' ', 0xde, false},
+    };
+    for (unsigned i = 0; i < SDL_arraysize(cases); ++i) {
+        SetMemW(ES, 12 * 160 + 39 * 2, 0x700 | cases[i].left);
+        SetMemW(ES, 12 * 160 + 40 * 2, 0x700 | cases[i].c);
+        key(1);
+        if (!shown(4, 4) == cases[i].set)
+            fprintf(stderr, "Unexpected shape: %x\n", cases[i].c);
+        assert(shown(4, 4) == (cases[i].set ? 0xaaaaaa : 0));
+    }
+}
+
 #ifndef _WIN32
 /* End a program in one of three ways. Its last text screen is the terminal's
    to keep, unless the user closed the window or it shows graphics. */
@@ -477,7 +496,7 @@ static void ending(int how, const char *expected)
     if (!child) {
         wregs[AX] = 3;
         dos_interrupt(0x10);
-        static const char text[] = "No \x9d.MOD";
+        static const char text[] = "No \x9d\xbe.MOD \xd4\xd1\xbe";
         for (unsigned i = 0; text[i]; ++i)
             SetMemW(ES, 3 * 160 + i * 2, 0x700 | (uint8_t)text[i]);
         SetMemW(ES, 5 * 160 + 4, 0x7df); /* half block */
@@ -524,10 +543,11 @@ void tpc_run(void)
     if (getenv("STADO_PAD_SOUTH"))
         pad_keys();
 #ifndef _WIN32
-    ending(DONE, "No \u0141.MOD\r\n\r\n  \u2580\r\n");
+    ending(DONE, "No \u0141\u017c.MOD \u2558\u2564\u255b\r\n\r\n  \u2580\r\n");
     ending(CLOSED, "");
     ending(GRAPHICS, "");
 #endif
+    lines();
     SDL_Event text = {.type = SDL_EVENT_TEXT_INPUT};
     text.text.text = "X\xc5\x81";
     assert(SDL_PushEvent(&text));

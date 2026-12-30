@@ -2,6 +2,7 @@
    with the top row in bit 0. No ROM font is included. Block elements and
    lines are computed. Other characters are blank. */
 #include "cpu.h"
+#include "backend.h"
 #include "vga.h"
 
 static const uint8_t glyphs[95][5] = {
@@ -62,7 +63,12 @@ static int bar(unsigned shape, int x, int y, int middle)
     return (x >= 2 && x <= 5 && down) || (y >= middle - 1 && y <= middle + 1 && across);
 }
 
-static uint8_t graphic(unsigned c, int y, int height)
+int line_joins(unsigned c)
+{
+    return c >= 0xb3 && c <= 0xda && lines[c - 0xb3] & 15;
+}
+
+uint8_t line_pixels(unsigned c, int y, int height)
 {
     if (c < 0xb3)
         return (const uint8_t[3][2]){{0x22, 0x88}, {0x55, 0xaa}, {0xdd, 0x77}}[c - 0xb0][y & 1];
@@ -110,7 +116,7 @@ static void vga_fonts(void)
         for (unsigned i = 0; i < 3; ++i)
             for (unsigned y = 0; y < tables[i].height; ++y)
                 SetMemAbsB(VIDEO_BIOS * 16 + tables[i].table + c * tables[i].height + y,
-                           graphic(c, y, tables[i].height));
+                           line_pixels(c, y, tables[i].height));
 }
 
 uint32_t vga_rom_font(void)

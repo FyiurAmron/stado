@@ -31,6 +31,9 @@ Text mode shows characters in the backend's font. `sdl3` draws frames
 instead once a program loads its own 16-line font with INT 10h AH=11h, with up
 to 512 characters. Console backends keep showing characters.
 
+The `sdl3` font has ASCII, the Polish letters of CP852, and the blocks and lines
+of CP437. Codes `BDh` and `BEh` are letters unless a line leads to them.
+
 BIOS font pointers return original 5x7 ASCII glyphs, block elements and lines.
 Other characters are blank. Text mode fonts of other heights, CGA modes, text output in graphics modes, vertical fine scrolling,
 VBE 2.0 and SVGA chipset registers are not supported.

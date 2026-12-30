@@ -33,6 +33,10 @@ enum { BIOS_RSHIFT = 1, BIOS_SHIFT = 2, BIOS_CTRL = 4, BIOS_ALT = 8,
 int backend_shift(void);
 /* Common code: INT 16h key for a set 1 press, or zero. */
 unsigned bios_translate(unsigned scan, unsigned flags);
+/* Common code: CP437 characters B0h-DFh, blocks and lines. Return one row of
+   pixels with the leftmost in bit 7, or whether a line leads to the right. */
+uint8_t line_pixels(unsigned c, int y, int height);
+int line_joins(unsigned c);
 
 /* Optional devices. PCM bytes are unsigned mono and must be copied before
    returning. A zero length stops playback. Only the guest thread calls in. */
