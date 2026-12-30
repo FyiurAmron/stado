@@ -46,10 +46,16 @@ static int pending = EOF;
 
 static int bios_key(int peek);
 
-/* The backend has the keys once there is a window. While the mouse is in use,
-   it separates them from its reports. */
+/* The backend has the keys once there is a window or a guest INT 9 handler
+   takes scan codes. While the mouse is in use, it separates them from its
+   reports. */
 static int backend_keys(void)
 {
+#ifdef STADO_SDL3
+    /* SDL can supply scan codes even when stdin is redirected. */
+    if (keyboard_hooked())
+        return 1;
+#endif
     return mouse_active() || (backend_window() && isatty(STDIN_FILENO));
 }
 

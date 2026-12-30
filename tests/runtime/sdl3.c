@@ -817,8 +817,17 @@ void tpc_run(void)
     wregs[AX] = 0x100;
     dos_interrupt(0x16);
     assert(!ZF && wregs[AX] == 0x3b00);
-    assert(key(0) == 0x3b00);
-    /* It also gets the key that ends a blocking read. */
+    /* DOS direct console input must see both bytes from the same buffer,
+       even when stdin is redirected and the mouse has never been used. */
+    wregs[DX] = 0xff;
+    wregs[AX] = 0x0600;
+    dos_interrupt(0x21);
+    assert(!ZF && !(wregs[AX] & 255));
+    dos_interrupt(0x21);
+    assert(!ZF && (wregs[AX] & 255) == 0x3b);
+    dos_interrupt(0x21);
+    assert(ZF);
+    /* The handler also gets the key that ends a blocking read. */
     arrow.key.scancode = SDL_SCANCODE_F2;
     assert(SDL_PushEvent(&arrow));
     irq_image = 1;

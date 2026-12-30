@@ -20,6 +20,7 @@ the corpus item's directory takes the place of the template.
 | `volume.fm` | `STADO_VOLUME_FM` | 0-100 | 100 |
 | `volume.digital` | `STADO_VOLUME_DIGITAL` | 0-100 | 100 |
 | `volume.speaker` | `STADO_VOLUME_SPEAKER` | 0-100 | 100 |
+| `mouse.enabled` | `STADO_MOUSE_ENABLED` | `off`, `on` | `on` |
 | `mouse.grab` | `STADO_MOUSE_GRAB` | `off`, `on` | `off` |
 | `console` | `STADO_CONSOLE` | `auto`, `keep` (Windows only) | `auto` |
 | `midi` | `STADO_MIDI` | see [audio](audio.md) | `off` |
@@ -33,6 +34,8 @@ warning and are ignored.
   reserve Windows-key combinations, in which case only F11 works.
 - `aspect = square` affects modes with 200 or 400 lines, shown at 8:5. The
   other modes stay at 4:3.
+- `mouse.enabled = off` reports no DOS mouse driver. Use this for keyboard
+  play if a game tries to install an unsupported mouse callback.
 - `filter = xbr` smooths edges in graphics modes on the GPU. It selects SDL's
   OpenGL renderer and needs OpenGL 3.0; otherwise the runner prints a warning
   and uses `nearest`. The shader is Hyllian's xBR-lv2 multipass (MIT, see

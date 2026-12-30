@@ -1,17 +1,21 @@
 # Prince of Persia 2: The Shadow and the Flame
 
-All three English DOS releases reach the rooftops and save in DOSBox-X.
-On Linux, `mini`, `sys` and `sdl3` all stop during translation of
-`PRINCE.EXE`. The first rejected far call goes into a memory range shared
-by two RTLink/Plus overlays. No game runner is produced. Keep this probe
-outside `corpus/ext` while the [corpus build](../tools/build_corpus.sh)
-requires every executable to translate.
+All three English DOS releases pass static verification with zero trap
+sites. Native Linux SDL3 runs reach the rooftops, save two slots and reload
+the second through the manual-symbol prompt. The [optional corpus
+target](ext/POP2/TARGET.md) uses a local installation. Testing covers silent
+keyboard play only. No manual answer is supplied.
 
-| Release | EXE bytes | MZ end (exclusive) | Entry CS:IP | `target … outside load module` |
-| --- | ---: | ---: | --- | --- |
-| Initial (IR) | 290,415 | `0x2543d` | `2203:0678` | `2344:08f0` |
-| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` |
-| 1.1 | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` |
+| Release | EXE bytes | MZ end (exclusive) | Entry CS:IP | Shared address | Instructions |
+| --- | ---: | ---: | --- | --- | ---: |
+| Initial (IR) | 290,415 | `0x2543d` | `2203:0678` | `2344:08f0` | 92,936 |
+| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` | 93,658 |
+| 1.1 | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,787 |
+| 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,347 |
+
+The alternate 1.1 image has the same compressed code overlays, startup
+data and opening resources. The reload screen differs. Check its own
+scanlines and the same slot transfers and save digest.
 
 ## Reproduce
 
@@ -25,26 +29,38 @@ See the [release comparison](https://github.com/ToolAssisted-run/SDLPoP2/blob/ma
 IR   bb8e9a3f3d648df6033557671aecb9e372de48c0af19e1feb76780afb1b01756
 1.0  17d0ddcbe66bea2652aa566d0cf8dba631d8e14e7838257aa268793f1f742f26
 1.1  c92298b62fc04fe66a0270fbaf082d7d7a5e37d0b5b7ed5adafccd43b26a67d7
+1.1-alt daa7c40e48ef3785765d3c99141b924815cb512ba3c52d621303584010f36f48
 ```
 
-From the repository root, for one installation at a time:
+From the repository root, using `corpus/ext/POP2/bin/` by default.
+Set `POP2_DIR` to test another installation.
 
 ```sh
-game=/path/to/pop2
-cargo build --locked --bin stado
-python3 -B tests/corpus/pop2.py "$game" --stado build/cargo/debug/stado
-python3 -B tests/corpus/pop2.py "$game" --reference
+export CC=gcc-15
+cargo build --offline --locked --bin stado
+cargo test --offline --locked --lib rtlink
+cargo test --offline --locked --lib rtlink::tests::installed_overlays -- --ignored
+python3 -B tests/corpus/pop2.py --stado build/cargo/debug/stado --native
+python3 -B tests/corpus/pop2.py --reference
 ```
 
 With just the directory, the probe inspects the MZ, overlay descriptors,
-relocations and call sites. `--stado` checks the exact diagnostic with the
-complete file and with only the declared MZ. It also checks the unpacker
-manifest if the matching `SETUP.EXE` is present. To see the failure in
-the build, run `./tools/build.sh --backend sdl3 "$game/PRINCE.EXE" build/tmp/prince`.
-Changing the backend leaves the diagnostic unchanged.
+relocations and call sites. `--stado` checks the eight calls to the shared
+address, every gate destination, manifest closure and the rejection of truncated images,
+bad descriptors, gates, fixups and compressed headers before output.
+It also checks the translation diagnostic if the matching `SETUP.EXE` is present.
+
+`--native` links the verified translation with the Linux SDL3 runtime and
+a [test fixture](../tests/corpus/pop2.c). It uses `-O0` unless `STADO_OPT`
+is set. SDL dummy drivers allow headless testing. The fixture injects SDL
+keyboard events and checks timer and keyboard interrupts, PIT programming,
+mode 13h, palette setup and hashes of stable RGB scanlines from the opening
+level and manual prompt. It records file operations for the same checks as
+the DOS fixture. It also checks startup rejection with a missing or modified
+overlay executable. The production runner has no test hooks.
 
 `--reference` needs GNU `as` and `ld` for x86 and DOSBox-X (`dosbox-x` on
-`PATH` or `DOSBOX_X`; tested with 2024.03.01). It checks the release's
+`PATH` or `DOSBOX_X`; tested with 2024.03.01). Both tests check the release's
 `PRINCE.DAT`, `KID.DAT`, `SEQUENCE.DAT`, `NIS.DAT`, `ROOFTOPS.DAT` and
 `GUARD.DAT`. Versions 1.0 and 1.1 share these files. Each session uses a
 fresh copy under `build/tmp`, a zeroed 32-byte `CONFIG.DAT` and empty DAT
@@ -59,8 +75,17 @@ two identical 9,623-byte records. The second run selects `c` with Alt-L,
 Tab, Enter. The game seeks to byte 9,875, reads the record and writes it
 back unchanged. Alt-Q exits with DOS status 0 in both runs. The load test
 ends at the manual-symbol prompt; it does not verify resumed play.
+Expected save SHA-256:
+`8dd746a6cf4b3796bf20f07fc2d177041d63a8e3a2bfe16875ecf73379b20922`.
 
-## What blocks translation
+## RTLink/Plus translation
+
+The [overlay reader](../src/translator/rtlink.rs) recognizes this manager
+by its resident layout and linker signature. The name and release hashes
+are used only for staging and testing. The translator gives each bank
+separate instruction keys while preserving guest CS:IP and the original
+resident MZ size. The translated DOS manager performs file I/O, expansion,
+relocation and bank switching at runtime.
 
 1. **Map the overlays.** The [MZ reader](../src/translator/mz.rs) stops
    before the first overlay relocation table. Relative to the entry CS,
@@ -79,27 +104,34 @@ ends at the manual-symbol prompt; it does not verify resumed play.
    The Microsoft runtime's DGROUP begins `0x2940` bytes into this
    overlay, at file `0x44540`, `0x45050` or `0x3ce40` respectively.
    The game reopens its own EXE and seeks first to each payload, then
-   back to its relocation table. The [runtime](../src/runtime/common/loader.c)
-   supplies `D:\TPC.EXE` in the default environment. [`--join`](../docs/join.md)
-   replaces the process and disallows opening registered images. Embed
-   the overlay data or provide equivalent loader operations.
+   back to its relocation table. Before the guest starts, the
+   [runtime](../src/runtime/rtlink.h) checks the length and FNV-1a checksum
+   of the executable on D: and records its DOS path in the
+   [environment](../src/runtime/environment.h). Keep the matching file on D:.
 3. **Track which code occupies each address.** The ten-byte gates at
    `CS:0cbd` call `CS:0558`, then jump far. The word following each jump
    selects a zero-based descriptor index. There are 36 gates in IR and 40
    in each later version. The loader evicts overlapping ranges, marks the
    selected descriptor loaded (flag `02h`) and follows the dependency at
    `+0x0c` where present: overlays 8 and 9 also need index 5 (overlay 7).
-   [Discovery](../src/translator/discover.rs) and dispatch need to retain
-   overlay identity across direct calls, indirect transfers and returns.
+   [Discovery](../src/translator/rtlink/flow.rs) resolves Microsoft C
+   callbacks, driver records and near switch tables. The verifier replays
+   discovery. Dispatch reads the live loaded bits, including on returns;
+   computed calls and jumps and direct transfers into overlays are checked
+   against their verified destinations.
 4. **Expand compressed code in 1.1.** IR and 1.0 store all 15 code
    overlays raw. In 1.1, overlays 2–15 have flag `20h` set and start with
    `b5 9c`. The manager calls `22f2:1296` at `CS:034e` before relocation.
    Overlay 16 is still raw. Across the 15 code overlays, 67,632 stored
-   bytes expand to 107,856 bytes with 2,577 fixups.
+   bytes expand to 107,856 bytes with 2,577 fixups. Static
+   [expansion](../src/translator/rtlink/expand.rs) uses adaptive prefix
+   codes and overlapping dictionary copies. A partial compressed paragraph
+   leaves its unused tail unchanged. The installed test checks CRCs of all
+   14 compressed outputs and of the relocated ranges used at startup.
 
 Both DOS sessions select **17, 2, 3, 4, 12** in that order. Overlay 3
 replaces 2 at the first paragraph beyond the resident image. Eight
-relocated resident far calls reference the rejected address in each
+relocated resident far calls reference the shared address in each
 release. In 1.0 the first is at load-relative `0xe87`. The destination
 `2382:08e8` maps to file `0x27008` in overlay 2 and `0x2e098` in overlay 3.
 Inspecting memory just before the relocation reads confirmed the function
@@ -108,39 +140,14 @@ the 1.1 routine `find_opponent`. In 1.0, 172 of 175 relocated far-call
 patterns into the code overlays land in overlapping ranges. These counts
 come from the relocation table; they do not imply every path runs.
 
-A separate experiment mapped overlays 3, 4, 12 and 17 at their link
-segments, merged their fixups with the MZ table and filled gaps with zero.
-Static discovery walked into the start of the data overlay and rejected
-`2dc2:09d0` (IR) and `2dfe:0a10` (1.0). A single snapshot cannot represent
-the other occupants required by the gates. Mapping only overlay 2 or 3
-alongside the IR resident image also exposed an out-of-range slice in
-[indirect call discovery](../src/translator/indirect.rs#L1131). The
-original executables all produce the diagnostics in the first table.
-
-Start with the silent 1.0 test on `sdl3`. Check VGA mode 13h and the
-`INT 10h AX=1012h` palette call at load-relative `0x17c97` onward, the
-keyboard handler at `0x158f` (port `60h` and a chained far call), and
-the timer vector swap at `0x1918b` followed by PIT writes to `43h` and
-`40h`. These paths remain untested natively. See the
+In 1.0 the palette path starts at load-relative `0x17c97`. The keyboard
+handler at `0x158f` reads port `60h` and chains to the BIOS. DOS direct
+console input (`INT 21h AH=06h`) consumes the resulting BIOS buffer,
+including the second byte of an Alt command. The timer vector swap at
+`0x1918b` precedes PIT writes to `43h` and `40h`. See the
 [RTLink layout reference](https://github.com/Supermedo/prince-of-persia-2-windows/blob/main/recomp/image.py).
 
 ## Optional setup utility
 
-`SETUP.EXE` is unnecessary for the silent test. Its EXEPACK stub copies
-itself and executes `RETF` into the copy. All three Linux backends exit
-125 with `unknown indirect destination`. The last column is from a
-separate offline expansion of each stub and its relocation table.
-
-| Release | Instructions translated | Runner trap CS:IP | First invalid instruction after expansion |
-| --- | ---: | --- | --- |
-| IR | 17 | `21df:0032` | `0a76:6ef1` |
-| 1.0 | 18 | `233b:0034` | `0000:4dc1` |
-| 1.1 | 17 | `21ef:0032` | `0a8b:6e9b` |
-
-```sh
-for backend in mini sys sdl3; do
-    out="build/tmp/pop2-setup-$backend"
-    ./tools/build.sh --backend "$backend" "$game/SETUP.EXE" "$out"
-    python3 -B tests/corpus/pop2.py "$game" --setup-runner "$out"
-done
-```
+The silent test needs no `SETUP.EXE`. After EXEPACK expansion, discovery
+fails at `0a76:6ef1` (IR), `0000:4dc1` (1.0) or `0a8b:6e9b` (1.1).

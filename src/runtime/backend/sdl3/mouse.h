@@ -67,8 +67,8 @@ static void mouse_enable(void)
 
 int backend_mouse(struct backend_mouse *state)
 {
-    if (!interactive || !state)
-        return interactive;
+    if (!interactive || !config.mouse || !state)
+        return interactive && config.mouse;
     open_window();
     if (!mouse.on)
         mouse_enable();

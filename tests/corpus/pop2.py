@@ -10,30 +10,18 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
-import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness import SCRATCH, find_dosbox
+from harness import ROOT, SCRATCH, find_dosbox
 
-RELEASES = {
-    "bb8e9a3f3d648df6033557671aecb9e372de48c0af19e1feb76780afb1b01756": "IR",
-    "17d0ddcbe66bea2652aa566d0cf8dba631d8e14e7838257aa268793f1f742f26": "1.0",
-    "c92298b62fc04fe66a0270fbaf082d7d7a5e37d0b5b7ed5adafccd43b26a67d7": "1.1",
-}
-# SETUP.EXE CRC32, translated instructions, destination of the unpacker's RETF.
+sys.path.insert(0, str(ROOT / "corpus/ext/POP2"))
+from stage import checked, executable, resources, stage
+
+# SETUP.EXE CRC32 and first unsupported instruction after EXEPACK expansion.
 SETUP = {
-    "IR": (0x07750100, 17, "21df:0032 (site 0x11d22)"),
-    "1.0": (0x2ad03ed9, 18, "233b:0034 (site 0x132e4)"),
-    "1.1": (0xe315fc03, 17, "21ef:0032 (site 0x11e22)"),
-}
-# CRC32 of the six resources for the opening level: IR, then 1.0/1.1.
-DATA = {
-    "PRINCE.DAT": (0xf11f81e1, 0x8ce01a9e),
-    "KID.DAT": (0xbc013e5f, 0xbc013e5f),
-    "SEQUENCE.DAT": (0x40cc8a37, 0x6db2e7a0),
-    "NIS.DAT": (0x9c19097d, 0x046e42ea),
-    "ROOFTOPS.DAT": (0xaef22fe3, 0x9e155f10),
-    "GUARD.DAT": (0x06f706a1, 0x06f706a1),
+    "IR": (0x07750100, "0a76:6ef1"),
+    "1.0": (0x2ad03ed9, "0000:4dc1"),
+    "1.1": (0xe315fc03, "0a8b:6e9b"),
 }
 SAVE_SHA256 = "8dd746a6cf4b3796bf20f07fc2d177041d63a8e3a2bfe16875ecf73379b20922"
 LOAD_ORDER = (17, 2, 3, 4, 12)
@@ -104,14 +92,24 @@ def inspect(image, version):
           f"{data.size} bytes in memory, {data.count} relocations")
 
     # Each gate calls the manager, then jumps far. The word after the jump
-    # selects the descriptor by zero-based index.
+    # selects the descriptor by zero-based index. Static instruction keys
+    # put each section in a separate paragraph-aligned range after the MZ.
+    keys = {}
+    key = (end - start + 15) // 16 * 16
+    for n in range(2, 17):
+        keys[n] = key
+        key += parts[n].size
+    jumps = {}
     gate = 0xcbd
     while image[manager + gate] == 0xe8:
         delta, op, off, seg, index = struct.unpack_from("<hB3H", image, manager + gate + 1)
-        if (gate + 3 + delta != 0x558 or op != 0xea or index >= len(parts)
+        if (gate + 3 + delta != 0x558 or op != 0xea or index + 2 not in keys
                 or not parts[index + 2].contains(seg * 16 + off)):
             raise ValueError(f"unexpected overlay gate at {cs:04x}:{gate:04x}")
+        jumps[cs * 16 + gate + 3] = keys[index + 2] + seg * 16 + off - parts[index + 2].base
         gate += 10
+    if len(jumps) != (36 if version == "IR" else 40):
+        raise ValueError("unexpected RTLink gate count")
     sites = {}
     for r in relocations(image, table, count):
         if r < 3 or image[start + r - 3] != 0x9a:
@@ -121,65 +119,82 @@ def inspect(image, version):
             sites.setdefault((seg, off), []).append(r - 3)
     shared = sum(len(refs) for (seg, off), refs in sites.items()
                  if sum(p.contains(seg * 16 + off) for p in code) > 1)
-    print(f"{(gate - 0xcbd) // 10} gates; {sum(map(len, sites.values()))} relocated "
+    print(f"{len(jumps)} gates; {sum(map(len, sites.values()))} relocated "
           f"far-call patterns to {len(sites)} distinct overlay addresses; "
           f"{shared} calls into overlapping ranges")
     target = ((end - start + 15) // 16, 0x8f0 if version == "IR" else 0x8e8)
     seg, off = target
     owners = [n for n, part in parts.items() if part.contains(seg * 16 + off)]
     if owners != [2, 3] or len(sites.get(target, [])) != 8:
-        raise ValueError("unexpected references to the rejected target")
+        raise ValueError("unexpected references to the shared target")
     address = f"{seg:04x}:{off:04x}"
     print(f"{address}: 8 resident calls, first at {min(sites[target]):#x}; "
           "overlays 2 and 3 share this address")
-    return end, address, parts
+    return end, manager, parts, sites[target], keys[3] + off, jumps
 
 
-def checked(path, crc):
-    data = path.read_bytes()
-    if zlib.crc32(data) != crc:
-        raise ValueError(f"{path}: expected CRC32 {crc:08x}")
-    return data
+def malformed(image, end, manager, parts):
+    yield image[:end], "truncated relocation table"
+    yield image[:-16], "truncated payload"
+    errors = {
+        manager + 0xb1b + 14: "invalid or unsupported descriptor",
+        manager + 0xcbd + 8: "invalid gate",
+        parts[2].table + 2: "relocation outside section",
+    }
+    if parts[2].flags & 0x20:
+        errors[parts[2].payload] = "unsupported compressed header"
+    for pos, diagnostic in errors.items():
+        yield image[:pos] + b"\xff\xff" + image[pos + 2:], diagnostic
 
 
-def translate(stado, directory, version, image, end, address):
-    expected = f"stado: target {address} outside load module\n".encode()
-    for label, data in (("full EXE", image), ("first MZ", image[:end])):
-        with TemporaryDirectory(dir=SCRATCH) as tmp:
-            exe = Path(tmp) / "PRINCE.EXE"
+def translate(stado, directory, version, image, layout, native):
+    end, manager, parts, refs, target, jumps = layout
+    with TemporaryDirectory(dir=SCRATCH) as tmp:
+        work = Path(tmp)
+        exe = work / "PRINCE.EXE"
+        out = work / "gen"
+        for data, why in malformed(image, end, manager, parts):
             exe.write_bytes(data)
-            result = subprocess.run([stado, exe, Path(tmp) / "gen"], capture_output=True,
-                                    timeout=120)
-            if result.returncode != 1 or result.stderr != expected:
-                raise ValueError(f"{label}: exit {result.returncode}, {result.stderr[:500]!r}")
-    print(f"Full EXE and first MZ: {expected.decode().strip()}")
+            result = subprocess.run([stado, exe, out], capture_output=True, timeout=120)
+            if (out.exists() or result.returncode != 1 or why.encode() not in result.stderr
+                    or not result.stderr.startswith(b"stado: RTLink/Plus:")):
+                raise ValueError(f"expected rejection ({why}), got {result.stderr[:500]!r}")
+        exe.write_bytes(image)
+        subprocess.run([stado, exe, out], check=True, timeout=120)
+        rows = (out / "manifest.tsv").read_text().splitlines()[1:]
+        graph = {int(at, 16): (op, kind, dst) for at, op, kind, dst
+                 in (row.split("\t") for row in rows)}
+        if len(graph) != len(rows):
+            raise ValueError("duplicate manifest keys")
+        for at, (op, kind, dst) in graph.items():
+            if (kind not in ("seam", "native")
+                    or (kind == "native" and op in ("call", "lcall", "jmp", "ljmp") and not dst)
+                    or (dst and any(int(d, 16) not in graph for d in dst.split(",")))):
+                raise ValueError(f"unresolved manifest entry at {at:#x}: {op} {kind} {dst}")
+        for at, dest in jumps.items():
+            if graph.get(at) != ("ljmp", "native", f"{dest:x}"):
+                raise ValueError(f"gate jump at {at:#x} should select {dest:#x}")
+        if any(graph.get(at) != ("lcall", "native", f"{target:x}") for at in refs):
+            raise ValueError("expected eight native calls to overlay 3")
+        print(f"Verified {len(rows)} instructions, overlay 3 key {target:#x}; malformed inputs rejected")
+        if native:
+            script = Path(__file__).with_suffix(".sh").resolve()
+            subprocess.run(["bash", script, str(SLOT_SIZE), str(TRACE_CAPACITY)], cwd=work,
+                           env=dict(os.environ, TMPDIR=tmp), check=True)
+            sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version))
     setup = directory / "SETUP.EXE"
     if setup.is_file():
-        crc, count, _ = SETUP[version]
+        crc, address = SETUP[version.removesuffix("-alt")]
         data = checked(setup, crc)
         with TemporaryDirectory(dir=SCRATCH) as tmp:
             exe = Path(tmp) / "SETUP.EXE"
             exe.write_bytes(data)
             out = Path(tmp) / "gen"
             result = subprocess.run([stado, exe, out], capture_output=True, timeout=120)
-            if result.returncode:
-                raise ValueError(f"SETUP.EXE: exit {result.returncode}, {result.stderr[:500]!r}")
-            rows = (out / "manifest.tsv").read_bytes().splitlines()[1:]
-            if len(rows) != count or rows[-1].split(b"\t")[1] != b"retf":
-                raise ValueError("unexpected SETUP.EXE unpacker manifest")
-        print(f"SETUP.EXE: {count} instructions through RETF")
-
-
-def startup(runner, version):
-    with TemporaryDirectory(dir=SCRATCH) as tmp:
-        env = dict(os.environ, STADO_SDL_WINDOW="0", TPC_DIR=tmp, TMPDIR=tmp)
-        result = subprocess.run([runner.resolve()], cwd=tmp, env=env, input=b"",
-                                capture_output=True, timeout=10)
-    expected = f"stado: unknown indirect destination at {SETUP[version][2]}"
-    if (result.returncode != 125 or result.stdout
-            or not result.stderr.startswith(expected.encode() + b"\n")):
-        raise ValueError(f"{runner}: exit {result.returncode}, {result.stderr[:500]!r}")
-    print(f"{runner}: exit 125, {expected}")
+            expected = f"stado: invalid instruction at {address} "
+            if result.returncode != 1 or out.exists() or not result.stderr.startswith(expected.encode()):
+                raise ValueError(f"unexpected SETUP.EXE result: {result.stderr[:500]!r}")
+        print(f"SETUP.EXE: unsupported at {address}")
 
 
 def check_trace(trace, parts, reload):
@@ -202,6 +217,41 @@ def check_trace(trace, parts, reload):
         transfers.append((ax >> 8, cx))
     if transfers != [(0x3f if reload else 0x40, SLOT_SIZE), (0x40, SLOT_SIZE)]:
         raise ValueError(f"unexpected save transfers: {transfers}")
+
+
+def play_native(runner, directory, parts, saved, version):
+    with TemporaryDirectory(dir=SCRATCH) as tmp:
+        work = Path(tmp)
+        save = work / "PRINCE.SAV"
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("STADO_") and k != "POP2_RELOAD"}
+        env.update(TPC_DIR=tmp, HOME=tmp, TMPDIR=tmp, STADO_SDL_WINDOW="1",
+                   SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
+        args = [runner, "NOLOADSOUND", "NOSOUNDS"]
+        if saved is not None:
+            env["POP2_RELOAD"] = "1"
+            if version == "1.1-alt":
+                env["POP2_ALT"] = "1"
+            save.write_bytes(saved)
+        stage(directory, work)
+        if saved is None:
+            # Test a missing EXE, then an intact MZ with a changed overlay.
+            exe = work / "PRINCE.EXE"
+            original = exe.read_bytes()
+            exe.unlink()
+            changed = original[:-1] + bytes([original[-1] ^ 1])
+            for data, why in ((None, b"unavailable on D:"), (changed, b"differs from translated input")):
+                if data is not None:
+                    exe.write_bytes(data)
+                wrong = subprocess.run(args, cwd=tmp, env=env, input=b"",
+                                       capture_output=True, timeout=5)
+                if wrong.returncode != 125 or why not in wrong.stderr:
+                    raise ValueError(f"expected {why!r}, got {wrong.stderr[:500]!r}")
+            exe.write_bytes(original)
+        result = subprocess.run(args, cwd=tmp, env=env, input=b"", stdout=subprocess.PIPE,
+                                check=True, timeout=45)
+        check_trace(result.stdout, parts, saved is not None)
+        return save.read_bytes()
 
 
 def play(dosbox, files, parts, saved=None):
@@ -239,47 +289,39 @@ def play(dosbox, files, parts, saved=None):
         return save.read_bytes()
 
 
-def reference(directory, version, image, parts):
-    dosbox = find_dosbox()
-    column = 0 if version == "IR" else 1
-    files = {name: checked(directory / name, crc[column]) for name, crc in DATA.items()}
-    files["PRINCE.EXE"] = image
-    files["CONFIG.DAT"] = bytes(32)
-    # Even silent startup opens both sound archives. Supply empty DAT indexes.
-    files["IBMSND.DAT"] = files["NISIBM.DAT"] = struct.pack("<IHH", 6, 2, 0)
-    saved = play(dosbox, files, parts)
+def sessions(label, run):
+    saved = run(None)
     digest = hashlib.sha256(saved).hexdigest()
     if digest != SAVE_SHA256:
         raise ValueError(f"unexpected PRINCE.SAV: {len(saved)} bytes, SHA-256 {digest}")
-    print(f"DOSBox-X: overlays {LOAD_ORDER}, saved ab and c ({len(saved)} bytes)")
-    if play(dosbox, files, parts, saved) != saved:
+    print(f"{label}: overlays {LOAD_ORDER}, saved ab and c ({len(saved)} bytes)")
+    if run(saved) != saved:
         raise ValueError("PRINCE.SAV changed on load")
-    print("DOSBox-X: read and rewrote slot c, save unchanged; quit at the manual prompt")
+    print(f"{label}: read and rewrote slot c, save unchanged; quit normally")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="directory containing PRINCE.EXE")
+    parser.add_argument("directory", type=Path, nargs="?",
+                        default=os.getenv("POP2_DIR") or ROOT / "corpus/ext/POP2/bin",
+                        help="directory containing PRINCE.EXE (default: POP2_DIR or corpus/ext/POP2/bin)")
     parser.add_argument("--stado", type=Path, help="check translation and optional SETUP.EXE")
-    parser.add_argument("--setup-runner", type=Path, action="append", default=[],
-                        help="check a native Linux SETUP runner (repeatable)")
     parser.add_argument("--reference", action="store_true", help="save and load under DOSBox-X")
+    parser.add_argument("--native", action="store_true", help="run the Linux SDL3 test with --stado")
     args = parser.parse_args()
+    if args.native and not args.stado:
+        parser.error("--native requires --stado")
     try:
-        image = (args.directory / "PRINCE.EXE").read_bytes()
-        digest = hashlib.sha256(image).hexdigest()
-        if digest not in RELEASES:
-            raise ValueError(f"unknown PRINCE.EXE SHA-256 {digest}; see corpus/POP2.md")
-        version = RELEASES[digest]
-        end, address, parts = inspect(image, version)
-        if args.stado or args.setup_runner or args.reference:
+        image, version = executable(args.directory)
+        layout = inspect(image, version)
+        if args.stado or args.reference:
             SCRATCH.mkdir(parents=True, exist_ok=True)
         if args.stado:
-            translate(args.stado.resolve(), args.directory, version, image, end, address)
-        for runner in args.setup_runner:
-            startup(runner, version)
+            translate(args.stado.resolve(), args.directory, version, image, layout, args.native)
         if args.reference:
-            reference(args.directory, version, image, parts)
+            dosbox = find_dosbox()
+            files = resources(args.directory, image, version)
+            sessions("DOSBox-X", lambda saved: play(dosbox, files, layout[2], saved))
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

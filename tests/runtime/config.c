@@ -42,10 +42,16 @@ void tpc_run(void)
     assert(!memcmp(&config, &defaults, sizeof config) && !getenv("STADO_MIDI"));
 
     load("\xef\xbb\xbf" "Fullscreen = ON  # comment\r\n\r\nscale=3\r\naspect = Square\nfilter = xBR\nconsole = keep\n"
-         "fullscreen.key = alt+enter F11\nvolume.fm = 0\nmouse.grab = 1\nmidi = 128:0\n"
+         "fullscreen.key = alt+enter F11\nvolume.fm = 0\nmouse.enabled = off\nmouse.grab = 1\nmidi = 128:0\n"
          "pad.south = Space\npad.l2 = left ctrl\npad.start = ESC\npad.up = Keypad 5");
     assert(config.fullscreen == 1 && config.scale == 3 && config.square == 1 && config.filter && config.console);
     assert(config.keys == (KEY_ALT_ENTER | KEY_F11) && !config.fm && config.grab == 1);
+    interactive = true;
+    assert(!config.mouse && !backend_mouse(NULL));
+    config_env("STADO_MOUSE_ENABLED", "on");
+    load("mouse.enabled = off\n");
+    assert(config.mouse && backend_mouse(NULL));
+    config_env("STADO_MOUSE_ENABLED", NULL);
     assert(!strcmp(getenv("STADO_MIDI"), "128:0"));
     assert(config.pad[PAD_SOUTH] == SDL_SCANCODE_SPACE && config.pad[PAD_L2] == SDL_SCANCODE_LCTRL);
     assert(config.pad[PAD_START] == SDL_SCANCODE_ESCAPE && config.pad[PAD_UP] == SDL_SCANCODE_KP_5);

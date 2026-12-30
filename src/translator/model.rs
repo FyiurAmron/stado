@@ -27,9 +27,22 @@ pub struct Link {
     pub drivers: Vec<Driver>,
 }
 
+/// One overlay's runtime slot and its unique range of static block keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlay {
+    pub slot: usize,
+    pub len: usize,
+    pub flags: usize,
+    pub key: usize,
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct Plan {
     pub link: Option<Link>,
+    pub overlays: Vec<Overlay>,
+    /// Conditional edges excluded by loader metadata. The generated block
+    /// checks the condition at runtime before taking its only successor.
+    pub guarded: BTreeMap<usize, bool>,
     pub irq: bool,
     /// Resident INT 33h callbacks. Keep the segment as well as the offset:
     /// a different CS alias can change the handler's near transfers.

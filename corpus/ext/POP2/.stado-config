@@ -1,0 +1,2 @@
+# Keyboard only: the optional DOS mouse callback is unsupported.
+mouse.enabled = off

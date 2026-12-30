@@ -26,6 +26,7 @@ backend_flags=()
 implementation="$runtime/backend/console/$target.c"
 if [[ $backend != mini ]]; then
     if [[ $backend == sdl3 ]]; then
+        flags+=(-DSTADO_SDL3)
         implementation="$runtime/backend/sdl3/sdl3.c"
     else
         backend_flags+=(-DSTADO_SYS)

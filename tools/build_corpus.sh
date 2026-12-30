@@ -15,6 +15,7 @@ usage: $(dirname "$0")/build_$target.sh [--backend mini|sys|sdl3] {NAME... | --a
   NAME is a directory in corpus/core or corpus/ext, e.g. tp70 or SKUNNY.
   Output goes to build/$target/NAME. Data files of ext items are copied there;
   files that already exist are kept.
+  POP2_DIR overrides corpus/ext/POP2/bin. Bulk builds skip missing installations.
   The default backend is mini for core items and sdl3 for ext items.
 EOF
     exit 2
@@ -22,7 +23,25 @@ EOF
 
 backend=
 items=()
-all() { items+=("$here/corpus/$1"/*/); }
+skipped=0
+POP2_DIR=${POP2_DIR:-"$here/corpus/ext/POP2/bin"}
+have_pop2() {
+    local file
+    for file in PRINCE.EXE {PRINCE,KID,SEQUENCE,NIS,ROOFTOPS,GUARD}.DAT; do
+        [[ -f $POP2_DIR/$file && -r $POP2_DIR/$file ]] || return 1
+    done
+}
+all() {
+    local dir
+    for dir in "$here/corpus/$1"/*/; do
+        if [[ $dir == */ext/POP2/ ]] && ! have_pop2; then
+            echo "Skipping POP2: incomplete installation in $POP2_DIR" >&2
+            skipped=1
+            continue
+        fi
+        items+=("$dir")
+    done
+}
 while (($#)); do
     case "$1" in
         --backend)
@@ -47,7 +66,7 @@ while (($#)); do
     esac
     shift
 done
-((${#items[@]})) || usage
+((${#items[@]} || skipped)) || usage
 
 suffix=
 if [[ $target == windows ]]; then suffix=.exe; fi
@@ -68,6 +87,12 @@ for item in "${items[@]}"; do
             failed+=("$name")
             continue
         fi
+    elif [[ $kind/$name == ext/POP2 ]]; then
+        if ! python3 -B "$item/stage.py" "$POP2_DIR" "$out"; then
+            failed+=("$name")
+            continue
+        fi
+        programs=("$out/PRINCE.EXE")
     fi
     if ((!${#programs[@]})); then
         echo "No DOS executable in $dir" >&2
@@ -82,7 +107,7 @@ for item in "${items[@]}"; do
         done
         cp --update=none -t "$out" -- "$dir"/{CIV.EXE,FONTS.CV} "${drivers[@]}" \
             "$dir"/*.{PAL,PIC,TXT}
-    elif [[ $kind == ext ]]; then
+    elif [[ $kind == ext && $name != POP2 ]]; then
         # Keep existing files: they can be saved games or settings.
         find "$dir" -mindepth 1 -maxdepth 1 ! -iname '*.exe' \
             -exec cp -r --update=none -t "$out" {} +
@@ -93,6 +118,8 @@ for item in "${items[@]}"; do
     for program in "${programs[@]}"; do
         base=$(basename "$program")
         base=${base%.*}
+        # Leave PRINCE.EXE available to RTLink even on case-insensitive hosts.
+        if [[ $name == POP2 ]]; then base=POP2; fi
         options=(--target "$target" --backend "${backend:-$default}")
         if [[ $name == CIV ]]; then
             for driver in "${drivers[@]}"; do options+=(--driver "$driver"); done

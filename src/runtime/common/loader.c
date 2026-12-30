@@ -6,6 +6,7 @@
 
 #include "cpu.h"
 #include "devices.h"
+#include "environment.h"
 #ifdef STADO_LE
 #include "le.h"
 #endif
@@ -42,7 +43,6 @@ _Noreturn void tpc_trap(const char *reason, uint32_t site)
 
 enum {
     DOS_TOP = 0xa000,
-    ENV_SEG = TPC_PSP - 6,
     PSP_BASE = TPC_PSP * 16,
     IMAGE_BASE = TPC_LOAD * 16
 };
@@ -92,18 +92,17 @@ static void init_psp(int argc, char **argv)
     /* Double NUL, number of extra strings (word), then the executable path.
        The compiler finds its own library on D: while sources live on C:. */
 #if defined(STADO_JOIN) || defined(STADO_LE)
-    static const char env[] = "PATH=C:\\\0\0\1\0";
-    _Static_assert(sizeof env + 15 <= (TPC_PSP - 1 - ENV_SEG) * 16, "DOS image path");
+    static const char env[] = ENV_PREFIX;
 #else
-    static const char env[] = "PATH=C:\\\0\0\1\0D:\\TPC.EXE";
+    static const char env[] = ENV_PREFIX "D:\\TPC.EXE";
 #endif
     _Static_assert(sizeof env <= (TPC_PSP - 1 - ENV_SEG) * 16, "environment size");
     allocation(ENV_SEG, TPC_PSP - 1);
     memcpy(mem + ENV_SEG * 16, env, sizeof env);
 #ifdef STADO_JOIN
-    strcpy((char *)mem + ENV_SEG * 16 + sizeof env - 1, current->path);
+    dos_set_program_name(current->path);
 #elif defined(STADO_LE)
-    strcpy((char *)mem + ENV_SEG * 16 + sizeof env - 1, pm_name);
+    dos_set_program_name(pm_name);
 #endif
     allocation(TPC_PSP, DOS_TOP);
     uint8_t *psp = mem + PSP_BASE;

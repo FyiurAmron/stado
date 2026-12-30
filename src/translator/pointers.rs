@@ -90,7 +90,7 @@ fn immediate(i: &Insn) -> Option<u16> {
 
 // Are these the two halves of one far pointer, segment first? Argument lists
 // push the segment before the offset. Stores can use either order.
-fn paired(seg: &Insn, off: &Insn) -> bool {
+pub(crate) fn paired(seg: &Insn, off: &Insn) -> bool {
     match (
         seg.opcode,
         seg.ops.as_slice(),

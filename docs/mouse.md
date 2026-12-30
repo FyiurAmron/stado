@@ -3,7 +3,8 @@
 `sys` and `sdl3` provide INT 33h on Linux and Windows. `mini` has no mouse:
 vector 33h points at an IRET and reset returns AX=0. The other backends do
 the same when stdin or stdout is redirected (`sys`) or there is no window
-(`sdl3`, see `STADO_SDL_WINDOW`).
+(`sdl3`, see `STADO_SDL_WINDOW`). With a window, `sdl3` can also report no
+driver: set [`mouse.enabled = off`](config.md) for keyboard-only play.
 
 ## Driver
 

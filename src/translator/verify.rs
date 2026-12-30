@@ -92,6 +92,16 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
 }
 
 fn unsafe_cs_store(plan: &Plan, at: usize, start: usize, end: usize) -> bool {
+    if let Some(resident) = plan.overlays.first() {
+        // Any bank sharing the slot could own code at the time of the store.
+        let limit = end.min(resident.key);
+        return (start < limit && overlaps_code(plan, start, limit))
+            || plan.overlays.iter().any(|s| {
+                let first = start.max(s.slot);
+                let last = end.min(s.slot + s.len);
+                first < last && overlaps_code(plan, s.key + first - s.slot, s.key + last - s.slot)
+            });
+    }
     let Some(link) = &plan.link else {
         return overlaps_code(plan, start, end);
     };
@@ -174,6 +184,7 @@ fn check_edges(
     } else if !i.fallthrough
         && !(jump || returns || matches!(name, Opcode::Int | Opcode::Hlt))
         && !(call && expected.code.get(&at).is_some_and(|insn| !insn.fallthrough))
+        && !(conditional && expected.guarded.get(&at) == Some(&true))
     {
         report.add("missing continuation", at, name);
     }
@@ -186,12 +197,16 @@ fn check_edges(
             .get(&at)
             .is_none_or(|targets| targets.is_empty())
             && !expected.seams.contains_key(&at)
-            && !crate::indirect::empty_crt_call(image, &expected.code, at)
-            && !crate::msc::empty_hook(image, expected, i)
+            && !(expected.overlays.is_empty()
+                && (crate::indirect::empty_crt_call(image, &expected.code, at)
+                    || crate::msc::empty_hook(image, expected, i)))
         {
             report.add("unresolved indirect", at, format!("{name} {:?}", i.ops));
         }
-    } else if (call || jump || conditional) && required.is_empty() {
+    } else if (call || jump || conditional)
+        && required.is_empty()
+        && !(conditional && expected.guarded.get(&at) == Some(&false))
+    {
         report.add("missing direct target", at, name);
     }
 }
@@ -208,7 +223,7 @@ pub(crate) fn executable(
     verify_plan(image, plan, discover::executable(exe)?)
 }
 
-fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Result<(), String> {
+pub(crate) fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Result<(), String> {
     let mut report = Report::default();
     // Replay discovery with the original segment contexts, independently of
     // any edits to the graph being checked.
@@ -235,6 +250,21 @@ fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Result<(), Str
         if !plan.roots.contains(&at) {
             report.add("missing mouse callback root", at, "INT 33h");
         }
+    }
+    if plan.overlays != expected.overlays || plan.guarded != expected.guarded {
+        report.add("invalid overlay mapping", 0, "section placement mismatch");
+    }
+    if !expected.overlays.is_empty()
+        && (plan.indirect != expected.indirect
+            || plan.roots != expected.roots
+            || plan.cs_at != expected.cs_at
+            || plan.code.len() != expected.code.len())
+    {
+        report.add(
+            "invalid overlay graph",
+            0,
+            "instructions, segments, roots or indirect destinations differ",
+        );
     }
     if plan.irq != expected.irq {
         report.add(

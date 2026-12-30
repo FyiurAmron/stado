@@ -254,7 +254,8 @@ fn emit_block(
     // immediate successor is always the callee, even for CALL +0.
     let overlay = crate::discover::link_call(last).is_some();
     let call = last.opcode.is_call() || overlay;
-    let conditional = last.fallthrough && !call && !last.targets.is_empty();
+    let guarded = plan.guarded.get(&last.at);
+    let conditional = guarded.is_some() || (last.fallthrough && !call && !last.targets.is_empty());
     let interrupt = last.opcode.is_interrupt() && !overlay;
     let mut pending = 0;
     for (index, i) in block.iter().enumerate() {
@@ -321,12 +322,24 @@ fn emit_block(
         );
     }
     let next = last.at + last.bytes.len();
-    if conditional {
+    if let Some(taken) = guarded {
+        let cmp = if *taken { "==" } else { "!=" };
+        writeln!(
+            out,
+            "    if (ip {cmp} fallthrough_ip) tpc_trap(\"unexpected loader branch\", 0x{:x});",
+            last.at
+        )
+        .unwrap();
+    } else if conditional {
         out.push_str("    if (ip == fallthrough_ip) {\n");
         transfer(out, owners, source, next);
         out.push_str("    }\n");
     }
     match last.targets.as_slice() {
+        _ if mapped_edge(plan, last) => {
+            writeln!(out, "    tpc_check_edge(0x{:x}u);", last.at).unwrap();
+            out.push_str("    __attribute__((musttail)) return tpc_dispatch(0);\n");
+        }
         [dest] => transfer(out, owners, source, *dest),
         [] if last.fallthrough && !call => transfer(out, owners, source, next),
         [] if call || last.opcode.is_jump() || last.opcode.is_return() => {
@@ -352,6 +365,42 @@ fn emit_block(
     }
     out.push_str("}\n");
     Ok(())
+}
+
+// A target address in a shared slot is insufficient: the manager must have
+// selected a section in this site's verified set. Also check computed calls
+// and jumps, including the conservative sets of address-taken functions.
+fn mapped_edge(plan: &Plan, i: &Insn) -> bool {
+    plan.overlays
+        .first()
+        .is_some_and(|s| plan.indirect.contains_key(&i.at) || i.targets.iter().any(|&t| t >= s.key))
+}
+
+fn overlay_edges(out: &mut String, plan: &Plan) {
+    let mut groups = BTreeMap::<BTreeSet<usize>, Vec<usize>>::new();
+    for i in plan.code.values().filter(|i| mapped_edge(plan, i)) {
+        let extra = plan.indirect.get(&i.at).into_iter().flatten();
+        let targets = i.targets.iter().chain(extra).copied().collect();
+        groups.entry(targets).or_default().push(i.at);
+    }
+    out.push_str(
+        "\nvoid tpc_check_edge(unsigned from)
+{
+    unsigned at = overlay_pc((sregs[CS] - TPC_LOAD) * 16u + ip);
+    switch (from) {
+",
+    );
+    for (targets, sites) in groups {
+        for at in sites {
+            writeln!(out, "    case 0x{at:x}u:").unwrap();
+        }
+        out.push_str("        switch (at) {\n");
+        for t in targets {
+            writeln!(out, "        case 0x{t:x}u:").unwrap();
+        }
+        out.push_str("            return;\n        }\n        break;\n");
+    }
+    out.push_str("    }\n    tpc_trap(\"unexpected overlay destination from\", from);\n}\n");
 }
 
 // Interrupt handlers pass control to a saved vector with PUSHF and a far
@@ -394,6 +443,26 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
             writeln!(out, "extern void b_{at:x}(unsigned);").unwrap();
         }
     }
+    let destination = if link.is_some() {
+        "link_destination()"
+    } else if let Some(first) = plan.overlays.first() {
+        // Guest CS:IP always uses the original link addresses. The section
+        // descriptor is updated by the translated manager before its LJMP.
+        out.push_str("\nstatic unsigned overlay_pc(unsigned at)\n{\n");
+        writeln!(out, "    if (at < 0x{:x}u) return at;", first.key).unwrap();
+        for s in &plan.overlays {
+            writeln!(
+                out,
+                "    if (at - 0x{:x}u < 0x{:x}u && (mem[TPC_LOAD * 16u + 0x{:x}u] & 2))\n        return at - 0x{:x}u + 0x{:x}u;",
+                s.slot, s.len, s.flags, s.slot, s.key
+            )
+            .unwrap();
+        }
+        out.push_str("    return ~0u;\n}\n");
+        "overlay_pc((sregs[CS] - TPC_LOAD) * 16u + ip)"
+    } else {
+        "(sregs[CS] - TPC_LOAD) * 16u + ip"
+    };
     // Pay for a second dependent load only if it cuts table space by at
     // least two thirds: 2 bytes per address plus 8 per nonempty slot.
     // Slot zero is reserved for unknown destinations.
@@ -418,11 +487,6 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
             writeln!(out, "    [0x{at:x}] = b_{head:x},").unwrap();
         }
         ("blocks", "at")
-    };
-    let destination = if link.is_some() {
-        "link_destination()"
-    } else {
-        "(sregs[CS] - TPC_LOAD) * 16u + ip"
     };
     writeln!(
         out,
@@ -466,6 +530,9 @@ void tpc_run(void)
     }
     if plan.x87 {
         out.push_str("    fpu_init();\n");
+    }
+    if !plan.overlays.is_empty() {
+        out.push_str("    extern void tpc_overlay_init(void);\n    tpc_overlay_init();\n");
     }
     if !plan.mouse.is_empty() {
         out.push_str("    mouse_handlers = handlers;\n");
@@ -528,6 +595,11 @@ pub(crate) fn emit_named(
         ] {
             writeln!(names, "#define tpc_{sym} {prefix}tpc_{sym}").unwrap();
         }
+        if !plan.overlays.is_empty() {
+            for sym in ["overlay_init", "check_edge"] {
+                writeln!(names, "#define tpc_{sym} {prefix}tpc_{sym}").unwrap();
+            }
+        }
         if plan.link.is_some() {
             writeln!(names, "#define tpc_link_call {prefix}tpc_link_call").unwrap();
         }
@@ -560,6 +632,9 @@ pub(crate) fn emit_named(
         if !link.drivers.is_empty() {
             header.push_str("#include \"driver.h\"\n");
         }
+    }
+    if !plan.overlays.is_empty() {
+        header.push_str("void tpc_check_edge(unsigned from);\n");
     }
     if plan.x87 {
         header.push_str(X87);
@@ -605,10 +680,11 @@ pub(crate) fn emit_named(
         .as_ref()
         .map(|link| crate::overlays::source(image, link))
         .transpose()?;
-    write(
-        &out.join("blocks_dispatch.c"),
-        dispatch(&starts, entry, plan, vga, link.as_deref()),
-    )
+    let mut table = dispatch(&starts, entry, plan, vga, link.as_deref());
+    if !plan.overlays.is_empty() {
+        overlay_edges(&mut table, plan);
+    }
+    write(&out.join("blocks_dispatch.c"), table)
 }
 
 #[cfg(test)]
@@ -790,6 +866,58 @@ mod tests {
         assert!(table.contains("irq_image = 1;"));
         assert!(table.contains("vga_hooked_image = 1;"));
         assert!(table.contains("if (!dos_vector() && !vesa_call())"));
+    }
+
+    #[test]
+    fn mapped_edges_check_loaded_bits_and_static_targets() {
+        let (image, mut plan) = fixture(&[0xe8, 1, 0, 0xc3, 0xc3]);
+        for (key, flags) in [(4, 20), (20, 38)] {
+            plan.overlays.push(crate::Overlay {
+                key,
+                flags,
+                slot: 32,
+                len: 16,
+            });
+        }
+        let c = render(&image, &plan);
+        assert!(c.contains("tpc_check_edge(0x0u);"));
+        assert!(!c.contains("return b_4(0x4);"));
+        let mut table = dispatch(
+            &Owners::from([(0, 0), (3, 3), (4, 4), (20, 20)]),
+            0,
+            &plan,
+            false,
+            None,
+        );
+        for (key, flags) in [(4, 20), (20, 38)] {
+            assert!(table.contains(&format!("mem[TPC_LOAD * 16u + 0x{flags:x}u] & 2")));
+            assert!(table.contains(&format!("return at - 0x20u + 0x{key:x}u;")));
+        }
+        overlay_edges(&mut table, &plan);
+        assert!(table.contains("case 0x4u:"));
+        assert!(!table.contains("case 0x14u:"));
+        assert!(table.contains("tpc_overlay_init();"));
+    }
+
+    #[test]
+    fn guarded_condition_checks_the_excluded_path() {
+        for taken in [true, false] {
+            let (image, mut plan) = fixture(&[0x75, 1, 0xc3, 0xc3]);
+            let i = plan.code.get_mut(&0).unwrap();
+            i.fallthrough = !taken;
+            if !taken {
+                i.targets.clear();
+            }
+            plan.guarded.insert(0, taken);
+            let c = render(&image, &plan);
+            let cmp = if taken { "==" } else { "!=" };
+            assert!(c.contains(&format!("if (ip {cmp} fallthrough_ip) tpc_trap(")));
+            assert!(c.contains(if taken {
+                "return b_3(0x3);"
+            } else {
+                "return b_2(0x2);"
+            }));
+        }
     }
 
     #[test]

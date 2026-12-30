@@ -28,6 +28,7 @@ mod operand;
 mod overlays;
 mod pointers;
 pub mod reloc;
+mod rtlink;
 pub mod seam;
 mod vectors;
 pub mod verify;
@@ -91,7 +92,15 @@ fn generate_mz(
             .push(drivers::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     let loaded = reloc::relocate(&program.image)?;
-    let mut plan = discover::executable(&program)?;
+    let manager = if program.overlays.is_empty() {
+        rtlink::prepare(data, &mut program.image, &loaded)?
+    } else {
+        None
+    };
+    let mut plan = match &manager {
+        Some(m) => m.discover(&program.image)?,
+        None => discover::executable(&program)?,
+    };
     if !paths.is_empty() && plan.link.is_none() {
         return Err("--driver requires a LINK overlay executable".into());
     }
@@ -102,10 +111,29 @@ fn generate_mz(
         program.image.clone()
     };
     seam::analyze(&image, &mut plan)?;
-    verify::executable(&program, &image, &plan)?;
+    if let Some(m) = &manager {
+        verify::verify_plan(&image, &plan, m.discover(&image)?)?;
+    } else {
+        verify::executable(&program, &image, &plan)?;
+    }
 
     let dir = exe.parent().ok_or("missing compiler directory")?;
-    let source = image_source(&image, &loaded, ss, sp, dir);
+    let mut source = image_source(&image, &loaded, ss, sp, dir);
+    if manager.is_some() {
+        // RTLink reopens the executable in the DOS environment. Check the
+        // entire file, including the bytes beyond the resident MZ, at startup.
+        let name = linked::dos_name(exe)?;
+        let checksum = data.iter().fold(0xcbf29ce484222325u64, |hash, &b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        source.push_str("#include \"rtlink.h\"\n");
+        writeln!(
+            source,
+            "void tpc_overlay_init(void) {{ dos_executable(\"D:\\\\{name}\", {}, UINT64_C(0x{checksum:016x})); }}",
+            data.len()
+        )
+        .unwrap();
+    }
     let (manifest, traps) = manifest(&image, &plan)?;
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     emit::emit_named(&image, &plan, out, prefix)?;

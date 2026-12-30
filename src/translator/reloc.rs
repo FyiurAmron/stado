@@ -4,14 +4,15 @@
 use crate::{Image, Insn, Op, Opcode, LOAD};
 use capstone::arch::x86::ArchMode;
 use capstone::prelude::*;
+use std::collections::BTreeSet;
 
 /// Linear offset for an image-relative segment and a 16-bit offset.
 pub fn linear(segment: u16, offset: u16) -> usize {
     usize::from(segment) * 16 + usize::from(offset)
 }
 
-fn loaded_word(image: &Image, at: usize) -> Result<u16, String> {
-    let Some([lo, hi, ..]) = image.code.get(at..) else {
+fn loaded_word(bytes: &[u8], at: usize) -> Result<u16, String> {
+    let Some([lo, hi, ..]) = bytes.get(at..) else {
         return Err(format!("MZ relocation outside image at {at:#x}"));
     };
     // The value may name uninitialized storage or the first free paragraph.
@@ -23,18 +24,25 @@ pub fn relocate(image: &Image) -> Result<Vec<u8>, String> {
         return Err("load module exceeds guest memory".into());
     }
     let mut bytes = image.code.clone();
+    apply(&mut bytes, &image.relocs)?;
+    Ok(bytes)
+}
+
+/// Both MZ and RTLink fixups add LOAD, even for an overlay linked above
+/// the resident image. Offsets here are local to the supplied slice.
+pub(crate) fn apply(bytes: &mut [u8], relocs: &BTreeSet<usize>) -> Result<(), String> {
     let mut end = 0;
-    for &at in &image.relocs {
+    for &at in relocs {
         // Image stores a sorted set, so DOS table order is unavailable for
         // overlapping words. Never silently choose an order.
         if at < end {
             return Err(format!("overlapping MZ relocation at {at:#x}"));
         }
-        let word = loaded_word(image, at)?;
+        let word = loaded_word(bytes, at)?;
         end = at + 2;
         bytes[at..end].copy_from_slice(&word.to_le_bytes());
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// Patch the lowering operands only. Keep the original encoding and target
@@ -50,7 +58,7 @@ pub fn patch(image: &Image, i: &Insn) -> Result<Insn, String> {
             return Err(invalid());
         }
         let pos = at - i.at;
-        let word = loaded_word(image, at)?;
+        let word = loaded_word(&image.code, at)?;
         let field = match out.ops.as_mut_slice() {
             // Far pointers encode offset first; the decoder exposes segment
             // first. Capstone's single immediate span cannot describe both.
