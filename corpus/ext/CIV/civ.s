@@ -52,7 +52,7 @@ position: .word events
 .equ space, 0x3920
 
 events:
-    key 36, 0x0231            # 1: VGA
+    key 36, 0x0130+graphics*0x101
     key 10, 0x0231            # 1: no sound
     key 10, 0x0332            # 2: keyboard only
 .if reload
@@ -68,13 +68,13 @@ events:
     key 46, space
     key 28, space
     key 28, space
-    key 82, down              # Warlord
+    key 160, down             # allow the EGA introduction to finish
     key 10, return_key
     key 10, return_key        # seven civilizations
     key 10, return_key        # Romans
     key 10, return_key        # Caesar
-    key 28, return_key
-    key 28, space             # pass both settlers' turns
+    key 100, return_key
+    key 100, space            # pass both settlers' turns
     key 28, space
     key 46, 0x1f53            # Shift-S (disabled on turn zero)
     key 10, return_key        # drive C, default slot 0

@@ -95,16 +95,18 @@ void SDL_UnlockTexture(SDL_Texture *texture)
         /* The first map has a cyan status bar and mostly unexplored land. */
         Uint32 bar = color(4, 65);
         Uint32 menu = color(102, 150);
-        if (black > 40000 && bar == 0x0ce2ea) {
+        bool ega = *getenv("CIV_GRAPHICS") == '3';
+        if ((reload || current == WELCOME) && black > 40000 && bar == (ega ? 0x55ffff : 0x0ce2ea)) {
             puts("SDL3: 320x200 map");
             SDL_SetAtomicInt(&stage, MAP);
         } else if (current == START && black && black < 64000)
             SDL_SetAtomicInt(&stage, STARS);
-        else if (current == STARS && black > 50000 && menu == 0xa17d61)
+        else if (current == STARS && black > 50000 && menu == (ega ? 0xaaaaaa : 0xa17d61))
             SDL_SetAtomicInt(&stage, TITLE); /* brown menu below the logo */
         else if (current == TITLE && mouse && pointer_at(139, 164))
             SDL_SetAtomicInt(&stage, EARTH_POINTER);
-        else if (current == (mouse ? EARTH_POINTER : TITLE) && black < 1000 && cyan > 100)
+        else if (current == (mouse ? EARTH_POINTER : TITLE) &&
+                 (ega ? black > 55000 : black < 1000) && cyan > 100)
             SDL_SetAtomicInt(&stage, INTRO); /* caption over the galaxy */
         else if (current == INTRO && white > 10000 && black > 30000)
             SDL_SetAtomicInt(&stage, DIFFICULTY);
@@ -193,7 +195,7 @@ static void click(int x, int y, int expected, const char *name)
 static int SDLCALL play(void *unused)
 {
     (void)unused;
-    key(36, "1"); /* VGA */
+    key(36, getenv("CIV_GRAPHICS"));
     key(10, "1"); /* no sound */
     key(10, mouse ? "1" : "2");
     await_screen(STARS, "the opening animation");

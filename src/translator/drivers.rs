@@ -274,37 +274,50 @@ pub(crate) fn resolve(
             if store.opcode != Opcode::Mov || dst != slot {
                 continue;
             }
-            let (start, offset) = match src {
-                Op::Imm(n) => (at, *n),
-                Op::Reg(_) => {
-                    let Some((&p, lea)) = code.range(..at).next_back() else {
-                        continue;
-                    };
-                    let [reg, Op::Mem {
-                        base: Reg::Absent,
-                        index: Reg::Absent,
-                        disp,
-                        ..
-                    }] = lea.ops.as_slice()
-                    else {
-                        continue;
-                    };
-                    if lea.opcode != Opcode::Lea || p + lea.bytes.len() != at || reg != src {
+            let mut candidates = Vec::new();
+            if let Op::Imm(n) = src {
+                candidates.push((at, *n));
+            } else if matches!(src, Op::Reg(_)) {
+                // A conditional selection can skip a replacement LEA.
+                // Walk back only through comparisons and short Jcc edges.
+                let mut pending = vec![at];
+                let mut seen = BTreeSet::new();
+                while let Some(next) = pending.pop() {
+                    if !seen.insert(next) {
                         continue;
                     }
-                    (p, *disp)
+                    for (&p, i) in code.range(next.saturating_sub(129)..next) {
+                        let branch = matches!(i.bytes.as_slice(), [0x70..=0x7f, _]);
+                        if p + i.bytes.len() != next && !(branch && i.targets.contains(&next)) {
+                            continue;
+                        }
+                        if branch || i.opcode == Opcode::Cmp {
+                            pending.push(p);
+                        } else if let [reg, Op::Mem {
+                            base: Reg::Absent,
+                            index: Reg::Absent,
+                            disp,
+                            ..
+                        }] = i.ops.as_slice()
+                        {
+                            if i.opcode == Opcode::Lea && reg == src {
+                                candidates.push((p, *disp));
+                            }
+                        }
+                    }
                 }
-                _ => continue,
-            };
-            let offset = offset as u16 as usize;
-            if offset < image.code.len()
-                && image
-                    .relocs
-                    .range(start.saturating_sub(1)..at + store.bytes.len())
-                    .next()
-                    .is_none()
-            {
-                targets.entry(site).or_default().insert(offset);
+            }
+            for (start, offset) in candidates {
+                let offset = offset as u16 as usize;
+                if offset < image.code.len()
+                    && image
+                        .relocs
+                        .range(start.saturating_sub(1)..at + store.bytes.len())
+                        .next()
+                        .is_none()
+                {
+                    targets.entry(site).or_default().insert(offset);
+                }
             }
         }
     }
@@ -314,6 +327,21 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_callback_keeps_the_default_lea() {
+        let image = Image {
+            code: vec![
+                0x8d, 14, 23, 0, 0x3c, 1, 0x75, 4, 0x8d, 14, 24, 0, 0x2e, 0x89, 14, 25, 0, 0x2e,
+                0xff, 22, 25, 0, 0xc3, 0xc3, 0xc3, 0, 0,
+            ],
+            cs: 0,
+            ip: 0,
+            relocs: BTreeSet::new(),
+        };
+        let plan = discover::driver(&image, [(0, 0)].into()).unwrap();
+        assert_eq!(plan.indirect[&17], [23, 24].into());
+    }
 
     #[test]
     fn near_callbacks_follow_assignments_to_the_called_slot() {

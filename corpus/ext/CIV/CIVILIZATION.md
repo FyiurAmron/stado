@@ -10,9 +10,14 @@ version. The tests also accept a directory containing English DOS 475.01.
 
 ```sh
 CC=gcc-15 ./tools/build_linux.sh CIV
-python3 -B corpus/ext/CIV/civ.py --stado build/cargo/debug/stado
+python3 -B corpus/ext/CIV/civ.py --stado build/cargo/release/stado
 python3 -B corpus/ext/CIV/civ.py --native build/linux/CIV/CIV --reference
 ```
+
+Use `--graphics mcga` or `--graphics ega` with `--native` and `--reference`
+to change the default VGA selection. For EGA, add `EGRAPHIC.EXE` and
+`SPRITES.PIC` to `bin/` before building. EGA has a distinct MAP checksum
+and, on 475.01, a distinct SVE checksum.
 
 Pass a 475.01 installation directory as the first argument to test that
 revision. Build its own runner with `tools/build.sh --backend sdl3` and the
@@ -58,7 +63,7 @@ DOSBox-X run.
 `--reference` needs GNU `as` and `ld` for x86 and DOSBox-X (`dosbox-x` on
 `PATH` or `DOSBOX_X`; tested with 2024.03.01). The
 [keyboard fixture](civ.s) queues keys on BIOS
-timer ticks. It selects VGA, no sound and keyboard only (`1`, `1`, `2`),
+timer ticks. By default it selects VGA, no sound and keyboard only (`1`, `1`, `2`),
 then Earth, Warlord, seven civilizations and Caesar of the Romans. It
 passes the first turn and saves to slot 0. Shift-S is disabled on turn
 zero. The test checks the state at 3980 BC, reloads in separate sessions

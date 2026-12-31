@@ -296,7 +296,10 @@ def compare(stado, directory, image, truncated, expanded, edges, end):
               + (f"; failed at {', '.join(failed)}" if failed else ""))
 
 
-def stage(home, directory, image):
+GRAPHICS = {"vga": 1, "mcga": 2, "ega": 3}
+
+
+def stage(home, directory, image, graphics):
     work = Path(home) / "GAME"
     work.mkdir()
     (work / "CIV.EXE").write_bytes(image)
@@ -304,26 +307,32 @@ def stage(home, directory, image):
         (work / name).write_bytes(driver(directory / name))
     for name in DATA:
         shutil.copyfile(directory / name, work / name)
+    if graphics == "ega":
+        (work / "EGRAPHIC.EXE").write_bytes(driver(directory / "EGRAPHIC.EXE"))
+        shutil.copyfile(directory / "SPRITES.PIC", work / "SPRITES.PIC")
     return work
 
 
-def play(dosbox, directory, image, saved=None):
+def play(dosbox, directory, image, graphics, saved=None):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
-        work = stage(tmp, directory, image)
+        work = stage(tmp, directory, image, graphics)
         slot = int(saved is not None)
         if saved is not None:
             for ext, data in saved.items():
                 (work / f"CIVIL0.{ext}").write_bytes(data)
         source = Path(__file__).with_suffix(".s").resolve()
         tools = dict(os.environ, TMPDIR=tmp)
-        subprocess.run(["as", "--32", "--defsym", f"reload={slot}", source, "-o", "keys.o"],
+        subprocess.run(["as", "--32", "--defsym", f"reload={slot}", "--defsym",
+                        f"graphics={GRAPHICS[graphics]}", source, "-o", "keys.o"],
                        cwd=tmp, env=tools, check=True)
         subprocess.run(["ld", "-m", "elf_i386", "--oformat", "binary", "-Ttext", "0x100",
                         "keys.o", "-o", work / "KEYS.COM"], cwd=tmp, env=tools, check=True)
         # A normal quit returns DOS status 3. DOSBox-X reports only its own
         # status to the host, so leave a marker for that exact guest result.
+        # EGA planar drawing needs more work per guest tick on 475.01.
+        cycles = 20000 if graphics == "ega" else 12000
         args = [dosbox, "-defaultconf", "-defaultmapper", "-fastlaunch", "-silent",
-                "-set", "cpu cycles=12000", "-set", "cpu turbo=true",
+                "-set", f"cpu cycles={cycles}", "-set", "cpu turbo=true",
                 "-set", "cpu stop turbo on key=false", "-c", "mount c GAME", "-c", "c:",
                 "-c", "date 12/30/2026", "-c", "time 12:00:00",
                 "-c", "KEYS.COM", "-c", "CIV", "-c", "if errorlevel 4 exit",
@@ -353,18 +362,18 @@ def check_save(saved, label):
     print(f"{label}: Romans, Warlord, turn {turn}, {-year} BC, saved slot 0", flush=True)
 
 
-def reference(directory, image, expanded):
+def reference(directory, image, expanded, graphics):
     dosbox = find_dosbox()
-    saved = play(dosbox, directory, image)
+    saved = play(dosbox, directory, image, graphics)
     check_save(saved, "DOSBox-X")
     for name, exe in (("original", image), ("expanded", expanded)):
-        if play(dosbox, directory, exe, saved) != saved:
+        if play(dosbox, directory, exe, graphics, saved) != saved:
             raise ValueError(f"{name}: save changed after reload")
         print(f"DOSBox-X ({name}): reloaded and saved slot 1, SVE and MAP identical", flush=True)
     return saved
 
 
-def native(runner, directory, image, expected, mouse):
+def native(runner, directory, image, expected, mouse, graphics):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         home = Path(tmp)
         helper = home / "input.so"
@@ -373,18 +382,19 @@ def native(runner, directory, image, expected, mouse):
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-shared", "-fPIC",
                         Path(__file__).with_suffix(".c").resolve(), "-o", helper,
                         *shlex.split(flags), "-ldl"], check=True, env=env)
-        env.update(LD_PRELOAD=str(helper), STADO_SDL_WINDOW="1", STADO_FILTER="nearest",
+        env.update(CIV_GRAPHICS=str(GRAPHICS[graphics]),
+                   LD_PRELOAD=str(helper), STADO_SDL_WINDOW="1", STADO_FILTER="nearest",
                    STADO_SCALE="2", STADO_ASPECT="square", STADO_FULLSCREEN="off", STADO_MOUSE_GRAB="off",
                    SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
         env.pop("CIV_RELOAD", None)
         env.pop("CIV_MOUSE", None)
         if mouse:
             env["CIV_MOUSE"] = "1"
-        label = "Linux SDL3 " + ("mouse and keyboard" if mouse else "keyboard only")
+        label = f"Linux SDL3 {graphics} " + ("mouse and keyboard" if mouse else "keyboard only")
         for slot in (0, 1):
             root = home / str(slot)
             root.mkdir()
-            work = stage(root, directory, image)
+            work = stage(root, directory, image, graphics)
             if slot:
                 env["CIV_RELOAD"] = "1"
                 for ext, data in saved.items():
@@ -420,14 +430,20 @@ def main():
     parser.add_argument("--stado", type=Path, help="probe translation of the game and drivers")
     parser.add_argument("--reference", action="store_true", help="save and reload under DOSBox-X")
     parser.add_argument("--native", type=Path, help="exercise a Linux SDL3 runner")
+    parser.add_argument("--graphics", choices=GRAPHICS, default="vga")
     parser.add_argument("--check-files", action="store_true", help="check the EXE and silent VGA drivers")
     args = parser.parse_args()
     if args.check_files and (args.native or args.reference or args.stado):
         parser.error("--check-files is a standalone check")
     try:
         image = (args.directory / "CIV.EXE").read_bytes()
-        if check_exe(image) == V1:
+        version = check_exe(image)
+        if version == V1:
             SAVE_SHA256["SVE"] = "71843b1eff652bf8fb759a648217872ceea19f9f3860dce0f07c3a7239d2079e"
+        if args.graphics == "ega":
+            SAVE_SHA256["MAP"] = "7894d5707ac529bc17b7d04ae85e4e75b6fe17c28f7388ed8a3bf07eb86ff177"
+            if version == V1:
+                SAVE_SHA256["SVE"] = "7434f909ab308c62904a9e0a19358c426f69e016189cc5f105face283c1178ed"
         if args.check_files:
             for name in SILENT:
                 driver(args.directory / name)
@@ -440,10 +456,10 @@ def main():
             SCRATCH.mkdir(parents=True, exist_ok=True)
         if args.stado:
             compare(args.stado.resolve(), args.directory, image, truncated, expanded, edges, end)
-        saved = reference(args.directory, image, expanded) if args.reference else None
+        saved = reference(args.directory, image, expanded, args.graphics) if args.reference else None
         if args.native:
             for mouse in (False, True):
-                native(args.native.resolve(), args.directory, image, saved, mouse)
+                native(args.native.resolve(), args.directory, image, saved, mouse, args.graphics)
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

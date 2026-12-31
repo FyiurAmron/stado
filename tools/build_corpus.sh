@@ -96,6 +96,7 @@ for item in "${items[@]}"; do
         options=(--target "$target" --backend "${backend:-$default}")
         if [[ $name == CIV ]]; then
             options+=(--driver "$dir/MISC.EXE" --driver "$dir/MGRAPHIC.EXE" --driver "$dir/NSOUND.CVL")
+            if [[ -f $dir/EGRAPHIC.EXE ]]; then options+=(--driver "$dir/EGRAPHIC.EXE"); fi
             if [[ $target == windows ]]; then base=CIV-native; fi
         fi
         # PIZZA replaces itself with GAME.
