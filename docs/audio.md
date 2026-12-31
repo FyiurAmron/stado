@@ -16,7 +16,9 @@ The SDL mixer combines PCM, FM and the PC speaker at 48 kHz. Sound Blaster
 support covers DSP reset, time constant, sample rate, single-cycle and
 auto-init DMA playback, pause/resume and speaker control. The runtime
 copies each block from DOS memory, then delivers IRQ 7 when the mixer has
-consumed it. The DSP has no recording, Creative ADPCM or SB16 support.
+consumed it. Reading port `08h` reports and clears DMA channel 1's
+terminal count. IRQ probes can save and restore the slave PIC mask at
+`A1h`. The DSP has no recording, Creative ADPCM or SB16 support.
 
 Programs that load `CT-VOICE.DRV` get a built-in one if PCM is available,
 and "file not found" if not. A real driver on disk is ignored. It plays VOC

@@ -4,9 +4,9 @@
 #include "devices.h"
 #include "host.h"
 #include "vga.h"
+static uint8_t slave_mask = 0xff;
 #ifdef STADO_LE
 #include "le.h"
-static uint8_t slave_mask = 0xff;
 #define HOOKED(n) pm_hooked(n)
 #define DELIVER(n) pm_deliver(n)
 #else
@@ -189,13 +189,12 @@ uint8_t port_in(uint16_t port)
     if (vga_port(port))
         return vga_in(port);
     switch (port) {
+    case 8: return device_read(port);
     case 0xb8a: case 0xb8b: return 0xff; /* absent auxiliary FM ports */
     case 0x20: return 0; /* no request waits, no service is marked */
     case 0x21: return pic_mask;
-#ifdef STADO_LE
     case 0xa0: return 0;
     case 0xa1: return slave_mask;
-#endif
     case 0x60: return scan;
     case 0x40: {
         uint16_t count = latched ? pit_latch : pit_count();
@@ -229,10 +228,8 @@ void port_out(uint16_t port, uint8_t value)
         return;
     case 0xf0: case 0xf1: return; /* coprocessor reset */
     case 0x21: pic_mask = value; return;
-#ifdef STADO_LE
     case 0xa0: return;
     case 0xa1: slave_mask = value; return;
-#endif
     case 2: case 3: case 0x0a: case 0x0b: case 0x0c: case 0x83:
         device_write(port, value);
         return;

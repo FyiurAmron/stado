@@ -58,6 +58,7 @@ fn port(op: &Op) -> Option<String> {
         Op::Imm(
             n @ (2
             | 3
+            | 8
             | 0x0a..=0x0c
             | 0x20
             | 0x21

@@ -148,6 +148,7 @@ void tpc_run(void)
 #endif
     }
     assert(backend_pcm_done() && sound_irq() && !sound_irq());
+    assert(port_in(8) == 2 && port_in(8) == 0);
     port_in(0x22e);
     backend_pcm_control(1, 0);
     backend_pcm(mem + 0x30000, 256, 10000);

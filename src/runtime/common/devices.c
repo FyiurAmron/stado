@@ -60,12 +60,12 @@ static void opl_data(uint8_t value)
 /* 8237 channel 1: the address wraps inside the selected 64 KiB page. */
 static struct {
     uint16_t address, count, base, reload;
-    uint8_t page, high, mode, masked;
+    uint8_t page, high, mode, masked, terminal, status;
 } dma;
 
 static struct {
     uint8_t reset, command, need, param[2], reply[2], available;
-    uint8_t enabled, playing, paused, repeat, pending, asserted;
+    uint8_t enabled, playing, paused, repeat, pending, asserted, polls;
     unsigned rate, block;
 } dsp = {.rate = 8000};
 
@@ -83,6 +83,7 @@ static void play_dma(void)
         dma.address += (dma.mode & 0x20) ? -1 : 1;
     }
     dma.count -= size;
+    dma.terminal = dma.count == 0xffff;
     if (dma.count == 0xffff && (dma.mode & 0x10)) {
         dma.address = dma.base;
         dma.count = dma.reload;
@@ -93,14 +94,21 @@ static void play_dma(void)
     dsp.paused = 0;
 }
 
-int sound_irq(void)
+static void finish_dma(void)
 {
     if (dsp.playing && !dsp.paused && backend_pcm_done()) {
+        if (dma.terminal)
+            dma.status |= 2;
         dsp.playing = 0;
         dsp.pending = 1;
         if (dsp.repeat)
             play_dma();
     }
+}
+
+int sound_irq(void)
+{
+    finish_dma();
     if (!dsp.pending || dsp.asserted)
         return 0;
     dsp.asserted = 1;
@@ -202,6 +210,12 @@ static int opl_port(uint16_t port)
 
 uint8_t device_read(uint16_t port)
 {
+    if (port == 8) {
+        finish_dma();
+        uint8_t status = dma.status;
+        dma.status = 0;
+        return status;
+    }
     if (port == 0x330 || port == 0x331)
         return midi_read(port);
     if (port == 0x201) {
@@ -218,7 +232,10 @@ uint8_t device_read(uint16_t port)
     switch (port) {
     case 0x220: case 0x228: case 0x388: return opl_status();
     case 0x22a: return dsp.available ? dsp.reply[--dsp.available] : 0xff;
-    case 0x22c: return 0; /* DSP ready to write */
+    case 0x22c:
+        /* The DSP is briefly busy for each sample it fetches. Drivers
+           synchronize with that pulse before pausing a transfer. */
+        return dsp.playing && (++dsp.polls & 8) ? 0x80 : 0;
     case 0x22e:
         dsp.pending = dsp.asserted = 0;
         return dsp.available ? 0x80 : 0;

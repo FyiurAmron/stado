@@ -12,6 +12,10 @@ const uint16_t tpc_cs = TPC_LOAD, tpc_ss = TPC_LOAD, tpc_ip = 0, tpc_sp = 1024;
 void tpc_run(void)
 {
     assert(!backend_audio());
+    assert(port_in(0xa1) == 0xff);
+    port_out(0xa1, 0xfb);
+    assert(port_in(0xa1) == 0xfb);
+    port_out(0xa1, 0xff);
     /* OUTSB uses DX, the source segment and DF. Only REP consumes CX. */
     sregs[DS] = 0x3000;
     wregs[DX] = 0x21;

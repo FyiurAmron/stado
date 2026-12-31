@@ -101,6 +101,11 @@ static void sound_blaster(void)
     port_out(0x22c, 0x14);
     port_out(0x22c, 255);
     port_out(0x22c, 0);
+    /* A driver pausing playback waits for a busy pulse, then for ready. */
+    unsigned busy = 0, ready = 0;
+    for (int i = 0; i < 16; ++i)
+        port_in(0x22c) & 0x80 ? ++busy : ++ready;
+    assert(busy && ready);
     Uint64 deadline = SDL_GetTicks() + 2000;
     while (!backend_pcm_done() && SDL_GetTicks() < deadline)
         SDL_Delay(1);
@@ -113,6 +118,8 @@ static void sound_blaster(void)
     assert(service_irq() && ip == 123 && sregs[CS] == TPC_LOAD);
     assert(!service_irq());
     port_in(0x22e);
+    for (int i = 0; i < 16; ++i)
+        assert(!port_in(0x22c));
     ip = PopWord();
     sregs[CS] = PopWord();
     do_popf();
