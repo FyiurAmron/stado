@@ -2,6 +2,7 @@
 #define STADO_STRINGS_H
 
 #include <stdint.h>
+#include <string.h>
 
 static inline void i_xlat(void)
 {
@@ -16,6 +17,17 @@ static inline uint16_t string_read(int seg, uint16_t off, unsigned width)
     return width == 1 ? GetMemB(seg, off) : GetMemW(seg, off);
 }
 
+/* Return the low end of a contiguous range in conventional RAM. Reject
+   offset wrap, bus wrap and device memory, even for the last word. */
+static inline uint8_t *string_span(int seg, unsigned offset, unsigned size, unsigned width)
+{
+    unsigned low = DF ? offset - (size - width) : offset;
+    if (low >= 65536 || low + size > 65536)
+        return NULL;
+    unsigned addr = cpu_address(sregs[seg], low);
+    return addr + size <= 0xa0000 ? mem + addr : NULL;
+}
+
 /* Complete each read before writing the element. Aliased segments can
    propagate data through subsequent iterations, even at odd word offsets. */
 static inline void string_movs(int seg, int rep, unsigned width)
@@ -23,6 +35,20 @@ static inline void string_movs(int seg, int rep, unsigned width)
     uint16_t si = wregs[SI], di = wregs[DI];
     unsigned step = DF ? -width : width;
     unsigned count = rep ? wregs[CX] : 1;
+    unsigned size = count * width;
+    if (size >= 16) {
+        uint8_t *dst = string_span(ES, di, size, width);
+        uint8_t *src = string_span(seg, si, size, width);
+        /* memmove is correct only when no write feeds a later read. */
+        if (src && dst && (DF ? dst >= src || dst + size <= src
+                              : src >= dst || src + size <= dst)) {
+            memmove(dst, src, size);
+            wregs[SI] += step * count;
+            wregs[DI] += step * count;
+            wregs[CX] = 0;
+            return;
+        }
+    }
     for (; count; --count) {
         uint16_t value = string_read(seg, si, width);
         if (width == 1)
@@ -44,6 +70,21 @@ static inline void string_stos(int seg, int rep, unsigned width)
     uint16_t di = wregs[DI];
     unsigned step = DF ? -width : width;
     unsigned count = rep ? wregs[CX] : 1;
+    unsigned size = count * width;
+    uint8_t *dst = size >= 16 ? string_span(ES, di, size, width) : NULL;
+    if (dst) {
+        uint16_t ax = wregs[AX];
+        if (width == 1)
+            memset(dst, (uint8_t)ax, size);
+        else
+            for (unsigned i = 0; i < size; i += 2) {
+                dst[i] = ax;
+                dst[i + 1] = ax >> 8;
+            }
+        wregs[DI] += step * count;
+        wregs[CX] = 0;
+        return;
+    }
     for (; count; --count) {
         if (width == 1)
             SetMemB(ES, di, (uint8_t)wregs[AX]);
@@ -82,6 +123,22 @@ static inline void string_compare(int seg, int rep, unsigned width, int scan)
     unsigned step = DF ? -width : width;
     uint16_t left = width == 1 ? (uint8_t)wregs[AX] : wregs[AX];
     uint16_t right;
+    /* Leave the last comparison to the normal loop for FLAGS and CX. */
+    if (!DF && width == 1 && count >= 16) {
+        const uint8_t *dst = string_span(ES, di, count, 1);
+        unsigned skip = 0;
+        if (dst && scan && rep == 2) {
+            const uint8_t *hit = memchr(dst, left, count);
+            skip = hit ? (unsigned)(hit - dst) : count - 1;
+        } else if (dst && !scan && rep == 1) {
+            const uint8_t *src = string_span(seg, si, count, 1);
+            if (src && !memcmp(src, dst, count))
+                skip = count - 1;
+            si += skip;
+        }
+        di += skip;
+        count -= skip;
+    }
     do {
         if (!scan) {
             left = string_read(seg, si, width);

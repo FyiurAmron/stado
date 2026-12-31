@@ -249,8 +249,14 @@ static void string_case(char op, int width, int rep, int df, int i)
 {
     uint16_t si = (uint16_t[]){0, 1, 15, 32768, 65535, 65534, 42}[i % 7];
     uint16_t di = i % 4 ? si + i % 5 - 2 : si;
-    uint16_t cx = (uint16_t[]){0, 1, 2, 37, 65535}[i / 14];
+    uint16_t cx = (uint16_t[]){0, 1, 2, 37, 65535, 16, 257}[i / 14];
     uint16_t src = i % 3 ? 0xffff : 0x1111, es = 0xffff;
+    if (i >= 70) {
+        si = 1025;
+        di = si + i % 7 - 3;
+        es = 0x3000;
+        src = i % 2 ? es : 0x2000;
+    }
     uint16_t ax = i % 6 ? 0x81f1 : load((es * 16 + di) & 0xfffff, width);
     uint16_t flags = (df << 10) | ((i & 1) ? 0xad7 : 0x202);
     int single = !rep && (si & 1), seg = single ? DS : SS;
@@ -308,7 +314,7 @@ static void strings(void)
         for (int width = 1; width <= 2; ++width)
             for (int rep = 0; rep <= 2; ++rep)
                 for (int df = 0; df <= 1; ++df)
-                    for (int i = 0; i < 70; ++i)
+                    for (int i = 0; i < 98; ++i)
                         string_case(*op, width, rep, df, i);
     wregs[BX] = 65535;
     wregs[AX] = 0x8765;
