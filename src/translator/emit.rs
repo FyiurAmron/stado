@@ -111,6 +111,23 @@ fn register_op(i: &Insn) -> bool {
         ) && i.ops.iter().all(|op| matches!(op, Op::Reg(_) | Op::Imm(_))))
 }
 
+// Flags are live at every block exit (including IRQ delivery). Look only
+// through non-faulting operations that neither consume nor change flags.
+fn flags_overwritten(rest: &[&Insn], plan: &Plan) -> bool {
+    use Opcode::*;
+    for i in rest {
+        if !register_op(i) || i.prefixes != Default::default() || plan.seams.contains_key(&i.at) {
+            return false;
+        }
+        match i.opcode {
+            Mov | Xchg | Nop | Cbw | Cwd | Not | Lea => continue,
+            Add | Sub | Neg | Cmp | Test | And | Or | Xor => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn emit_block(
     out: &mut String,
     image: &Image,
@@ -134,9 +151,27 @@ fn emit_block(
     let conditional = last.fallthrough && !call && !last.targets.is_empty();
     let interrupt = last.opcode.is_interrupt() && !overlay;
     let mut pending = 0;
-    for i in block {
+    for (index, i) in block.iter().enumerate() {
         let code = match plan.seams.get(&i.at) {
             Some(body) => body.clone(),
+            None if register_op(i)
+                && i.prefixes == Default::default()
+                && matches!(
+                    i.opcode,
+                    Opcode::Add
+                        | Opcode::Sub
+                        | Opcode::And
+                        | Opcode::Or
+                        | Opcode::Xor
+                        | Opcode::Inc
+                        | Opcode::Dec
+                        | Opcode::Neg
+                )
+                && flags_overwritten(&block[index + 1..], plan) =>
+            {
+                crate::alu::result_only(&reloc::patch(image, i)?)
+                    .ok_or_else(|| format!("invalid arithmetic at {:x}", i.at))?
+            }
             None => match lower::lower_image(&reloc::patch(image, i)?, plan.x87) {
                 Some(body) => body,
                 None => {
@@ -457,6 +492,21 @@ mod tests {
             emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
+    }
+
+    #[test]
+    fn flags_survive_carry_reads_partial_writes_memory_and_seams() {
+        // ADD AX,BX; MOV DX,AX; CMP AX,CX; RET
+        let (image, mut plan) = fixture(&[1, 0xd8, 0x89, 0xc2, 0x39, 0xc8, 0xc3]);
+        let c = render(&image, &plan);
+        assert!(c.contains("wregs[AX] + wregs[BX]"));
+        assert!(c.contains("CMP_16()"));
+        plan.seams.insert(2, "observe(CF);".into());
+        assert!(render(&image, &plan).contains("ADD_16()"));
+        for tail in [&[0x11, 0xc8][..], &[0x40], &[0x39, 0x04], &[]] {
+            let (image, plan) = fixture(&[&[1, 0xd8][..], tail, &[0xc3]].concat());
+            assert!(render(&image, &plan).contains("ADD_16()"));
+        }
     }
 
     #[test]

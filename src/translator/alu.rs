@@ -45,6 +45,29 @@ fn multiply(signed: bool, bits: u8) -> String {
 }
 
 /// Truncate operands to the guest operation width before computing flags.
+pub(crate) fn result_only(i: &Insn) -> Option<String> {
+    let (dst, rest) = i.ops.split_first()?;
+    let value = operand::read(dst)?;
+    let expr = match (i.opcode, rest) {
+        (Opcode::Inc, []) => format!("{value} + 1"),
+        (Opcode::Dec, []) => format!("{value} - 1"),
+        (Opcode::Neg, []) => format!("-{value}"),
+        (name, [src]) => {
+            let op = match name {
+                Opcode::Add => "+",
+                Opcode::Sub => "-",
+                Opcode::And => "&",
+                Opcode::Or => "|",
+                Opcode::Xor => "^",
+                _ => return None,
+            };
+            format!("{value} {op} {}", operand::read(src)?)
+        }
+        _ => return None,
+    };
+    operand::write(dst, &expr)
+}
+
 pub fn lower(i: &Insn) -> Option<String> {
     let name = i.opcode;
     if let (Opcode::Aam, [0xd4, base @ 1..=255]) = (name, i.bytes.as_slice()) {
