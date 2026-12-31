@@ -301,7 +301,7 @@ def generated_blocks(directory):
             require(labels and int(labels[0][1], 16) == head, f"wrong region entry {head:x}")
             switch = ""
             if len(labels) > 1:
-                switch = "    switch (at_entry) {\n" + "".join(
+                switch = f"    switch (__builtin_expect(at_entry, 0x{head:x})) {{\n" + "".join(
                     f"    case 0x{m[1]}: goto L{m[1]};\n" for m in labels[1:]) + "    }\n"
             require(body == switch + "".join(m[0] for m in labels), f"incorrect region switch {head:x}")
             for label in labels:

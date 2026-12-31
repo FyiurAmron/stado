@@ -83,8 +83,8 @@ pub(crate) fn jump(out: &mut String, starts: &BTreeSet<usize>, dest: usize) {
 // Every guest entry remains callable by address, including IRQ resumes.
 type Owners = BTreeMap<usize, usize>;
 type Region = Vec<usize>;
-const REGION_BLOCKS: usize = 8;
-const REGION_INSNS: usize = 40;
+const REGION_BLOCKS: usize = 16;
+const REGION_INSNS: usize = 96;
 
 fn successors(block: &[&Insn]) -> Vec<usize> {
     let last = block.last().unwrap();
@@ -128,7 +128,10 @@ fn regions(runs: &[Vec<&Insn>]) -> (Owners, Vec<Vec<Region>>) {
                 if last.opcode.is_call() || crate::discover::link_call(last).is_some() {
                     continue;
                 }
-                for dest in successors(block) {
+                // Give back edges first use of the remaining region budget.
+                let mut edges = successors(block);
+                edges.sort_by_key(|&dest| dest > last.at);
+                for dest in edges {
                     let Some(&j) = local.get(&dest) else { continue };
                     if group.len() >= REGION_BLOCKS
                         || count + chunk[j].len() > REGION_INSNS
@@ -136,10 +139,14 @@ fn regions(runs: &[Vec<&Insn>]) -> (Owners, Vec<Vec<Region>>) {
                     {
                         continue;
                     }
+                    // A shared entry is worth keeping local if it closes
+                    // a loop to any block already in this region.
                     if incoming[&dest]
                         .iter()
                         .any(|a| *a != dest && owners.get(a) != Some(&head))
-                        && !successors(&chunk[j]).contains(&head)
+                        && !successors(&chunk[j])
+                            .iter()
+                            .any(|at| owners.get(at) == Some(&head))
                     {
                         continue;
                     }
@@ -574,7 +581,12 @@ pub(crate) fn emit_named(
             let head = chunk[group[0]][0].at;
             writeln!(text, "\nvoid b_{head:x}(unsigned at_entry)\n{{").unwrap();
             if group.len() > 1 {
-                text.push_str("    switch (at_entry) {\n");
+                // Most transfers from outside the region enter at its head.
+                writeln!(
+                    text,
+                    "    switch (__builtin_expect(at_entry, 0x{head:x})) {{"
+                )
+                .unwrap();
                 for &j in &group[1..] {
                     let at = chunk[j][0].at;
                     writeln!(text, "    case 0x{at:x}: goto L{at:x};").unwrap();
@@ -628,6 +640,22 @@ mod tests {
             emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
+    }
+
+    #[test]
+    fn short_loop_with_many_entries_stays_in_one_region() {
+        // Nine externally reachable NOPs; LOOP 0; RET.
+        let mut bytes = vec![0x90; 9];
+        bytes.extend([0xe2, 0xf5, 0xc3]);
+        let (image, mut plan) = fixture(&bytes);
+        plan.roots.extend(1..10);
+        let runs = blocks(&plan, 0);
+        let (owners, units) = regions(&runs);
+        assert_eq!(units[0].len(), 1);
+        assert_eq!(owners[&9], 0);
+        let mut c = String::new();
+        emit_block(&mut c, &image, &plan, &owners, &runs[9], false).unwrap();
+        assert!(c.contains("goto L0;"));
     }
 
     #[test]
