@@ -14,10 +14,10 @@ import sys
 from tempfile import TemporaryDirectory
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness import ROOT, SCRATCH, find_dosbox
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from harness import SCRATCH, find_dosbox
 
-GAME = ROOT / "corpus/ext/CIV"
+GAME = Path(__file__).resolve().parent / "bin"
 V1 = "68c4ef132963b066fbeb42314047856ff8f9792a5fde2bdbc05bb23a0ec54970"
 V5 = "22de2748e3089793644c7e501e2a95b553010ddec34a7ff42f4395cf779c9c2a"
 SILENT = ("MISC.EXE", "MGRAPHIC.EXE", "NSOUND.CVL")

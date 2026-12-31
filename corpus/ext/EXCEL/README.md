@@ -1,6 +1,7 @@
 # Excelsior Phase One: Lysandia
 
-Version 2.0. Its data files are not in the repository. Copy them here. SHA-256:
+Version 2.0. Its data files are not in the repository. Copy them to `bin/`.
+SHA-256:
 
 ```
 041fe9e67a5dd9aefff378d8c0ba864b206862f20783b322d278a4f049f60909  ex.exe

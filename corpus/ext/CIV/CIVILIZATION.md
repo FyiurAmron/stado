@@ -10,8 +10,8 @@ version. The tests also accept a directory containing English DOS 475.01.
 
 ```sh
 CC=gcc-15 ./tools/build_linux.sh CIV
-python3 -B tests/corpus/civ.py --stado build/cargo/debug/stado
-python3 -B tests/corpus/civ.py --native build/linux/CIV/CIV --reference
+python3 -B corpus/ext/CIV/civ.py --stado build/cargo/debug/stado
+python3 -B corpus/ext/CIV/civ.py --native build/linux/CIV/CIV --reference
 ```
 
 Pass a 475.01 installation directory as the first argument to test that
@@ -40,7 +40,7 @@ files, including `DOCKER.PIC`, even when it never opens them. The tests
 leave the installation and the build directory's saves and settings alone.
 
 `--native` needs Linux, a dynamically linked SDL3 runner, a C compiler and
-`pkg-config` for SDL3. The [test helper](../../../tests/corpus/civ.c)
+`pkg-config` for SDL3. The [test helper](civ.c)
 uses `LD_PRELOAD` to send SDL events with dummy video and audio drivers.
 It watches 320x200 texture uploads to time the input. With keyboard only,
 Space skips the credits and E and Enter select Earth at the title menu.
@@ -57,7 +57,7 @@ DOSBox-X run.
 
 `--reference` needs GNU `as` and `ld` for x86 and DOSBox-X (`dosbox-x` on
 `PATH` or `DOSBOX_X`; tested with 2024.03.01). The
-[keyboard fixture](../../../tests/corpus/civ.s) queues keys on BIOS
+[keyboard fixture](civ.s) queues keys on BIOS
 timer ticks. It selects VGA, no sound and keyboard only (`1`, `1`, `2`),
 then Earth, Warlord, seven civilizations and Caesar of the Romans. It
 passes the first turn and saves to slot 0. Shift-S is disabled on turn

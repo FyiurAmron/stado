@@ -1,6 +1,6 @@
 # Scorched Earth 1.5
 
-Version 1.50. Its data files are not in the repository. Copy them here.
+Version 1.50. Its data files are not in the repository. Copy them to `bin/`.
 `SCORCH.EXE` is 413328 bytes, SHA-256:
 
 ```

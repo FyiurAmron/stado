@@ -3,10 +3,4 @@
 __pycache__/
 .stado.*/
 
-/corpus/ext/**
-!/corpus/ext/**/
-!/corpus/ext/**/*.[Mm][Dd]
-!/corpus/ext/**/*.[Ee][Xx][Ee]
-!/corpus/ext/**/.stado-config
-/corpus/ext/CIV/*.[Ee][Xx][Ee]
-!/corpus/ext/CIV/CIV.EXE
+/corpus/ext/*/bin/*

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from harness import ROOT, command
 
 
@@ -18,7 +18,7 @@ def check(directory, wine, console):
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
         data = Path(work)
-        shutil.copytree(ROOT / "corpus/ext/SKUNNY", data, dirs_exist_ok=True,
+        shutil.copytree(Path(__file__).resolve().parent / "bin", data, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("*.EXE"))
         config = data / "PIZZA.GAM"
         original = config.read_bytes()

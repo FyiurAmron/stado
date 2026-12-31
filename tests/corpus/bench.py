@@ -42,7 +42,7 @@ def main():
     failed = []
     for target in targets:
         name = target.parent.name
-        directory = Path(os.getenv(f"{name.upper()}_DIR", target.parent)).resolve()
+        directory = Path(os.getenv(f"{name.upper()}_DIR", target.parent / "bin")).resolve()
         compiler = directory / "TPC.EXE"
         if not compiler.is_file() or not (directory / "TURBO.TPL").is_file():
             parser.error(f"{name}: need TPC.EXE and TURBO.TPL in {directory}")

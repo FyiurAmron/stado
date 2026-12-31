@@ -1192,6 +1192,7 @@ mod tests {
                         .join("corpus")
                         .join("core")
                         .join(dir)
+                        .join("bin")
                 });
             let exe = std::fs::read(path.join("TPC.EXE")).unwrap();
             let img = crate::mz::parse(&exe).unwrap().image;

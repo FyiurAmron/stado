@@ -2,7 +2,8 @@
 
 `core/` contains performance-critical programs. `ext/` contains additional
 compatibility targets. Each target directory has a `README.md` listing the
-required files and any test overrides.
+required files and any test overrides. Per-item tests sit beside the README.
+Put executables and data in `bin/`. Shared checks live in `tests/corpus/`.
 
 ## Core runtime benchmark (Linux, `mini`)
 
@@ -31,7 +32,7 @@ consistent slowdowns too. Use `check.py --case load` to verify against DOSBox-X.
 From the repository root, for example with Turbo Pascal 7.0:
 
 ```sh
-exe="${TP70_DIR:-corpus/core/tp70}/TPC.EXE"
+exe="${TP70_DIR:-corpus/core/tp70/bin}/TPC.EXE"
 out=build/tmp/tp70/tpc
 ./tools/build.sh "$exe" "$out"
 python3 tests/corpus/check.py "$exe" "$out" "$out.gen"
@@ -42,7 +43,7 @@ python3 tests/corpus/mutation.py "$exe" "$out" "$out.gen"
 To check a Windows runner under Wine:
 
 ```sh
-exe="${TP70_DIR:-corpus/core/tp70}/TPC.EXE"
+exe="${TP70_DIR:-corpus/core/tp70/bin}/TPC.EXE"
 out=build/tmp/tp70/tpc.exe
 ./tools/build.sh --target windows "$exe" "$out"
 python3 -B tests/corpus/check.py --wine "$exe" "$out" "$out.gen"

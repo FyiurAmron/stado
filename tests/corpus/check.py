@@ -196,13 +196,14 @@ def main():
     if not tests:
         parser.error(f"unknown or unsupported case for {compiler}: {opts.case}")
     label = "control" if opts.control else "wine" if opts.wine else "static"
+    item = compiler.parent.parent if compiler.parent.name == "bin" else compiler.parent
     print(f"{opts.repeat} pairs per case; median subprocess wall time (ms), staging excluded")
     for case in tests:
         try:
             ref, test = check(reference, native, compiler, case, opts.repeat, opts.wine)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise SystemExit(f"{compiler} {case[0]}: {exc}") from exc
-        print(f"{compiler.parent.name} {case[0]}: matched; DOSBox-X={ref:.3f} {label}={test:.3f}",
+        print(f"{item.name} {case[0]}: matched; DOSBox-X={ref:.3f} {label}={test:.3f}",
               flush=True)
 
 

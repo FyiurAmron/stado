@@ -15,10 +15,10 @@ import sys
 from tempfile import TemporaryDirectory
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness import ROOT, SCRATCH, command, find_dosbox, run_dosbox
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from harness import SCRATCH, command, find_dosbox, run_dosbox
 
-GAME = ROOT / "corpus/ext/DOOM"
+GAME = Path(__file__).resolve().parent / "bin"
 EXE_SHA256 = "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27"
 WAD_CRC32 = 0x162b696a
 DEMOS = (("demo1", 5026), ("demo2", 3836), ("demo3", 2134))

@@ -1,7 +1,7 @@
 # Sid Meier's Civilization
 
 `CIV.EXE` is the English DOS v5 patch (474.05/475.05). Copy `MISC.EXE`,
-`MGRAPHIC.EXE`, `NSOUND.CVL` and these files here, keeping uppercase names:
+`MGRAPHIC.EXE`, `NSOUND.CVL` and these files to `bin/`, keeping uppercase names:
 
 ```
 FONTS.CV   INTRO.TXT  CREDITS.TXT  STORY.TXT  KING.TXT  BLURB0.TXT

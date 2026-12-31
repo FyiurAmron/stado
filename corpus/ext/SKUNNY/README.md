@@ -1,15 +1,15 @@
 # Skunny: Save Our Pizzas!
 
 Registered version 1.1. Its data files are not in the repository. Copy them
-here, then run from the repository root:
+to `bin/`, then run from the repository root:
 
 ```sh
-src=corpus/ext/SKUNNY
+src=corpus/ext/SKUNNY/bin
 out=$PWD/build/skunny
 ./tools/build.sh --backend sdl3 --join "$src/GAME.EXE" "$src/PIZZA.EXE" "$out/PIZZA"
 ./tools/build.sh --backend sdl3 "$src/HELPME.EXE" "$out/HELPME"
 ./tools/build.sh --backend sdl3 "$src/GAME.EXE" "$out/GAME"
-python3 -B tests/corpus/skunny.py "$out"
+python3 -B corpus/ext/SKUNNY/skunny.py "$out"
 work=$(mktemp -d build/tmp/skunny.XXXXXXXX)
 cp "$src"/*.{GAM,INS,LID,MKB,TXT} "$work/"
 (cd "$work" && STADO_SDL_WINDOW=1 "$out/PIZZA")

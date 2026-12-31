@@ -10,20 +10,20 @@ emulator.
 
 `DOOM.EXE` has 709,905 bytes, SHA-256
 `b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27`.
-Copy `DOOM1.WAD` (4,196,020 bytes, CRC32 `162b696a`) here. From the
+Copy `DOOM1.WAD` (4,196,020 bytes, CRC32 `162b696a`) to `bin/`. From the
 repository root, with SDL3 and the usual build dependencies:
 
 ```sh
 CC=gcc-15 ./tools/build_linux.sh DOOM
-python3 -B tests/corpus/doom.py --native build/linux/DOOM/DOOM
+python3 -B corpus/ext/DOOM/doom.py --native build/linux/DOOM/DOOM
 ```
 
 To inspect the image independently, install Python Capstone 5. The reference
 run also needs DOSBox-X (`dosbox-x` on `PATH` or `DOSBOX_X`).
 
 ```sh
-python3 -B tests/corpus/doom.py --stado build/cargo/debug/stado
-python3 -B tests/corpus/doom.py --reference
+python3 -B corpus/ext/DOOM/doom.py --stado build/cargo/debug/stado
+python3 -B corpus/ext/DOOM/doom.py --reference
 ```
 
 Each run gets a fresh working directory. The native check uses SDL's dummy
@@ -40,12 +40,12 @@ status and the game-tic count; real tics depend on host speed.
 ### Keyboard and mouse recording and replay
 
 ```sh
-CC=gcc-15 python3 -B tests/corpus/doom.py \
+CC=gcc-15 python3 -B corpus/ext/DOOM/doom.py \
     --native build/linux/DOOM/DOOM --record --reference
 ```
 
 `--record` needs a Linux runner linked against shared SDL3, a C compiler
-and `pkg-config` for SDL3. The [fixture](../../../tests/corpus/doom.c) uses
+and `pkg-config` for SDL3. The [fixture](doom.c) uses
 `LD_PRELOAD` to observe texture uploads and send SDL keyboard and mouse events.
 It starts E1M1 with `-nosound -warp 1 1 -skill 3 -record MOVE`, leaving
 mouse detection enabled. `STADO_MOUSE_GRAB=1` keeps the dummy pointer's

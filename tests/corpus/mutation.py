@@ -2,7 +2,7 @@
 
 python3 tests/corpus/mutation.py [TPC.EXE [OUTPUT OUTDIR]]
 
-With no arguments, use TP55_DIR, TP70_DIR and TP701_DIR or corpus/core/tp*/.
+With no arguments, use TP55_DIR, TP70_DIR and TP701_DIR or corpus/core/tp*/bin/.
 OUTPUT is never run. With an
 OUTDIR, compare manifest.tsv starts and required dispatch edges. Additional
 candidate edges are reported separately since a shared callback slot can
@@ -338,7 +338,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         corpus = Path(__file__).resolve().parents[2] / "corpus/core"
         for name in VERSIONS.values():
-            directory = os.getenv(f"TP{name}_DIR", corpus / f"tp{name}")
+            directory = os.getenv(f"TP{name}_DIR", corpus / f"tp{name}/bin")
             audit(Path(directory) / "TPC.EXE")
     elif len(sys.argv) in (2, 4):
         audit(Path(sys.argv[1]), Path(sys.argv[3]) if len(sys.argv) == 4 else None)

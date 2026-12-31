@@ -223,7 +223,7 @@ mod tests {
     #[ignore = "uses the SKUNNY executables"]
     fn borland_corpus() {
         for (name, irq) in [("HELPME", false), ("PIZZA", true), ("GAME", true)] {
-            let path = format!("corpus/ext/SKUNNY/{name}.EXE");
+            let path = format!("corpus/ext/SKUNNY/bin/{name}.EXE");
             let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
             let mut plan = discover::discover(&image).unwrap();
             seam::analyze(&image, &mut plan).unwrap();
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     #[ignore = "uses the SCORCH executable"]
     fn borland_function_pointers() {
-        let path = "corpus/ext/SCORCH.15/SCORCH.EXE";
+        let path = "corpus/ext/SCORCH.15/bin/SCORCH.EXE";
         let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
         let mut plan = discover::discover(&image).unwrap();
         seam::analyze(&image, &mut plan).unwrap();
@@ -283,7 +283,7 @@ mod tests {
     #[ignore = "uses the EXCEL executables"]
     fn borland_2_startup() {
         for (name, irq) in [("ex", true), ("register", false), ("upgrade", false)] {
-            let path = format!("corpus/ext/EXCEL/{name}.exe");
+            let path = format!("corpus/ext/EXCEL/bin/{name}.exe");
             let image = mz::parse(&fs::read(path).unwrap()).unwrap().image;
             let mut plan = discover::discover(&image).unwrap();
             seam::analyze(&image, &mut plan).unwrap();

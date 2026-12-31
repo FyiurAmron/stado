@@ -1,12 +1,12 @@
 # Doom shareware 1.9 (DOS/4GW)
 
-`DOOM1.WAD` is not in the repository. Copy it here.
+`DOOM1.WAD` is not in the repository. Copy it to `bin/`.
 
 On Linux x86-64, with the SDL3 backend dependencies installed:
 
 ```sh
 CC=gcc-15 ./tools/build_linux.sh DOOM
-python3 -B tests/corpus/doom.py --native build/linux/DOOM/DOOM
+python3 -B corpus/ext/DOOM/doom.py --native build/linux/DOOM/DOOM
 ```
 
 The test uses SDL's dummy drivers and fresh directories for the three

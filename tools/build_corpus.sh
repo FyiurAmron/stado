@@ -53,17 +53,18 @@ suffix=
 if [[ $target == windows ]]; then suffix=.exe; fi
 shopt -s nullglob nocaseglob
 failed=()
-for dir in "${items[@]}"; do
-    dir=${dir%/}
-    name=$(basename "$dir")
-    kind=$(basename "$(dirname "$dir")")
+for item in "${items[@]}"; do
+    item=${item%/}
+    name=$(basename "$item")
+    kind=$(basename "$(dirname "$item")")
+    dir="$item/bin"
     out="$here/build/$target/$name"
     default=mini
     if [[ $kind == ext ]]; then default=sdl3; fi
     programs=("$dir"/*.exe)
     if [[ $name == CIV ]]; then
         programs=("$dir/CIV.EXE")
-        if ! python3 -B "$here/tests/corpus/civ.py" --check-files "$dir"; then
+        if ! python3 -B "$item/civ.py" --check-files; then
             failed+=("$name")
             continue
         fi
