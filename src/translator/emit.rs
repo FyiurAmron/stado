@@ -1,8 +1,8 @@
-//! Emit ordinary C translation units. Each guest block has its own function;
-//! even edges crossing object files can be direct sibling jumps.
+//! Emit ordinary C translation units. Connected MZ blocks can share a
+//! function; even edges crossing object files can be direct sibling jumps.
 
 use crate::{lower, reloc, Image, Insn, Op, Opcode, Plan};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -10,7 +10,7 @@ const HEADER: &str = "#include \"cpu.h\"
 #if !__has_attribute(musttail)
 #error Compiler must support enforced tail calls
 #endif
-void tpc_dispatch(void);
+void tpc_dispatch(unsigned);
 ";
 const X87: &str = "#include \"fpu.h\"\n";
 
@@ -78,6 +78,98 @@ pub(crate) fn jump(out: &mut String, starts: &BTreeSet<usize>, dest: usize) {
     }
 }
 
+// Group short paths and loops without crossing compilation units. A join
+// can follow its predecessors into a region; keep shared callees separate.
+// Every guest entry remains callable by address, including IRQ resumes.
+type Owners = BTreeMap<usize, usize>;
+type Region = Vec<usize>;
+const REGION_BLOCKS: usize = 8;
+const REGION_INSNS: usize = 40;
+
+fn successors(block: &[&Insn]) -> Vec<usize> {
+    let last = block.last().unwrap();
+    let mut edges = Vec::new();
+    if last.fallthrough && !last.opcode.is_call() && crate::discover::link_call(last).is_none() {
+        edges.push(last.at + last.bytes.len());
+    }
+    edges.extend(&last.targets);
+    edges
+}
+
+fn regions(runs: &[Vec<&Insn>]) -> (Owners, Vec<Vec<Region>>) {
+    let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
+    for block in runs {
+        for dest in successors(block) {
+            incoming.entry(dest).or_default().push(block[0].at);
+        }
+    }
+    let mut owners = Owners::new();
+    let mut units = Vec::new();
+    for chunk in chunks(runs) {
+        let local: BTreeMap<_, _> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b[0].at, i))
+            .collect();
+        let mut unit = Vec::new();
+        for (i, first) in chunk.iter().enumerate() {
+            let head = first[0].at;
+            if owners.contains_key(&head) {
+                continue;
+            }
+            owners.insert(head, head);
+            let mut group = vec![i];
+            let mut count = first.len();
+            let mut cursor = 0;
+            while cursor < group.len() {
+                let block = &chunk[group[cursor]];
+                cursor += 1;
+                let last = block.last().unwrap();
+                if last.opcode.is_call() || crate::discover::link_call(last).is_some() {
+                    continue;
+                }
+                for dest in successors(block) {
+                    let Some(&j) = local.get(&dest) else { continue };
+                    if group.len() >= REGION_BLOCKS
+                        || count + chunk[j].len() > REGION_INSNS
+                        || owners.contains_key(&dest)
+                    {
+                        continue;
+                    }
+                    if incoming[&dest]
+                        .iter()
+                        .any(|a| *a != dest && owners.get(a) != Some(&head))
+                        && !successors(&chunk[j]).contains(&head)
+                    {
+                        continue;
+                    }
+                    owners.insert(dest, head);
+                    count += chunk[j].len();
+                    group.push(j);
+                }
+            }
+            unit.push(group);
+        }
+        units.push(unit);
+    }
+    (owners, units)
+}
+
+fn transfer(out: &mut String, owners: &Owners, source: usize, dest: usize) {
+    match owners.get(&dest) {
+        Some(&head) if head == owners[&source] => writeln!(out, "    goto L{dest:x};"),
+        Some(head) => {
+            writeln!(out, "    extern void b_{head:x}(unsigned);").unwrap();
+            writeln!(
+                out,
+                "    __attribute__((musttail)) return b_{head:x}(0x{dest:x});"
+            )
+        }
+        None => writeln!(out, "    tpc_trap(\"missing block\", 0x{dest:x}u);"),
+    }
+    .unwrap();
+}
+
 // These operations cannot fault or call a device that observes CS:IP.
 // In particular even an ordinary memory read can trap on a VGA bank.
 fn register_op(i: &Insn) -> bool {
@@ -132,20 +224,21 @@ fn emit_block(
     out: &mut String,
     image: &Image,
     plan: &Plan,
-    starts: &BTreeSet<usize>,
+    owners: &Owners,
     block: &[&Insn],
     timed: bool,
 ) -> Result<(), String> {
-    writeln!(out, "\nvoid b_{:x}(void)\n{{", block[0].at).unwrap();
+    let source = block[0].at;
+    writeln!(out, "L{source:x}: {{").unwrap();
     if timed && plan.irq {
         writeln!(
             out,
-            "    if (timed_block({})) {{ __attribute__((musttail)) return tpc_dispatch(); }}",
+            "    if (timed_block({})) {{ __attribute__((musttail)) return tpc_dispatch(0); }}",
             block.len()
         )
         .unwrap();
     } else if plan.irq {
-        out.push_str("    if (IF && !--irq_budget && service_irq()) { __attribute__((musttail)) return tpc_dispatch(); }\n");
+        out.push_str("    if (IF && !--irq_budget && service_irq()) { __attribute__((musttail)) return tpc_dispatch(0); }\n");
     } else if timed {
         writeln!(out, "    raster_step({});", block.len()).unwrap();
     }
@@ -215,7 +308,7 @@ fn emit_block(
     if interrupt {
         out.push_str(
             "    if (sregs[CS] != resume_cs || ip != resume_ip) {
-        __attribute__((musttail)) return tpc_dispatch();
+        __attribute__((musttail)) return tpc_dispatch(0);
     }
 ",
         );
@@ -223,14 +316,14 @@ fn emit_block(
     let next = last.at + last.bytes.len();
     if conditional {
         out.push_str("    if (ip == fallthrough_ip) {\n");
-        jump(out, starts, next);
+        transfer(out, owners, source, next);
         out.push_str("    }\n");
     }
     match last.targets.as_slice() {
-        [dest] => jump(out, starts, *dest),
-        [] if last.fallthrough && !call => jump(out, starts, next),
+        [dest] => transfer(out, owners, source, *dest),
+        [] if last.fallthrough && !call => transfer(out, owners, source, next),
         [] if call || last.opcode.is_jump() || last.opcode.is_return() => {
-            out.push_str("    __attribute__((musttail)) return tpc_dispatch();\n")
+            out.push_str("    __attribute__((musttail)) return tpc_dispatch(0);\n")
         }
         [] => writeln!(
             out,
@@ -244,7 +337,7 @@ fn emit_block(
             out.push_str("    unsigned target = (sregs[CS] - TPC_LOAD) * 16u + ip;\n");
             for dest in targets {
                 writeln!(out, "    if (target == 0x{dest:x}u) {{").unwrap();
-                jump(out, starts, *dest);
+                transfer(out, owners, source, *dest);
                 out.push_str("    }\n");
             }
             out.push_str("    tpc_trap(\"unknown direct destination\", target);\n");
@@ -268,13 +361,7 @@ fn chains_vectors(plan: &Plan) -> bool {
         })
 }
 
-fn dispatch(
-    starts: &BTreeSet<usize>,
-    entry: usize,
-    plan: &Plan,
-    vga: bool,
-    link: Option<&str>,
-) -> String {
+fn dispatch(starts: &Owners, entry: usize, plan: &Plan, vga: bool, link: Option<&str>) -> String {
     let mut out = HEADER.to_owned();
     if let Some(source) = link {
         out.push_str(source);
@@ -295,30 +382,33 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
 ",
         );
     }
-    for at in starts {
-        writeln!(out, "extern void b_{at:x}(void);").unwrap();
+    for (at, head) in starts {
+        if at == head {
+            writeln!(out, "extern void b_{at:x}(unsigned);").unwrap();
+        }
     }
     // Pay for a second dependent load only if it cuts table space by at
     // least two thirds: 2 bytes per address plus 8 per nonempty slot.
     // Slot zero is reserved for unknown destinations.
     let compact = starts.len() <= u16::MAX as usize
         && starts
-            .last()
+            .keys()
+            .next_back()
             .is_some_and(|at| at + 1 >= 12 * (starts.len() + 1));
     let (table, subscript) = if compact {
         out.push_str("\nstatic const uint16_t slots[] = {\n");
-        for (n, at) in starts.iter().enumerate() {
+        for (n, at) in starts.keys().enumerate() {
             writeln!(out, "    [0x{at:x}] = {},", n + 1).unwrap();
         }
-        out.push_str("};\nstatic void (*const blocks[])(void) = {\n    0,\n");
-        for at in starts {
+        out.push_str("};\nstatic void (*const blocks[])(unsigned) = {\n    0,\n");
+        for at in starts.values() {
             writeln!(out, "    b_{at:x},").unwrap();
         }
         ("slots", "slots[at]")
     } else {
-        out.push_str("\nstatic void (*const blocks[])(void) = {\n");
-        for at in starts {
-            writeln!(out, "    [0x{at:x}] = b_{at:x},").unwrap();
+        out.push_str("\nstatic void (*const blocks[])(unsigned) = {\n");
+        for (at, head) in starts {
+            writeln!(out, "    [0x{at:x}] = b_{head:x},").unwrap();
         }
         ("blocks", "at")
     };
@@ -329,7 +419,7 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     };
     writeln!(
         out,
-        "}};\n\nvoid tpc_dispatch(void)\n{{\n    unsigned at = {destination};"
+        "}};\n\nvoid tpc_dispatch(unsigned unused)\n{{\n    unsigned at = {destination};"
     )
     .unwrap();
     // VGA images also accept far calls to the native VBE window function.
@@ -354,7 +444,7 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     }
     writeln!(
         out,
-        "    __attribute__((musttail)) return blocks[{subscript}]();"
+        "    __attribute__((musttail)) return blocks[{subscript}](at);"
     )
     .unwrap();
     out.push_str(
@@ -376,7 +466,7 @@ void tpc_run(void)
     if link.is_some() {
         out.push_str("    link_depth = link_active = link_loaded = 0;\n");
     }
-    jump(&mut out, starts, entry);
+    writeln!(out, "    return b_{:x}(0x{entry:x});", starts[&entry]).unwrap();
     out.push_str("}\n");
     out
 }
@@ -396,7 +486,7 @@ pub(crate) fn emit_named(
         return Err(format!("missing entry block at {entry:x}"));
     }
     let runs = blocks(plan, entry);
-    let starts: BTreeSet<_> = runs.iter().map(|b| b[0].at).collect();
+    let (starts, units) = regions(&runs);
     let write = |path: &Path, text: String| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
@@ -434,7 +524,7 @@ pub(crate) fn emit_named(
         if plan.link.is_some() {
             writeln!(names, "#define tpc_link_call {prefix}tpc_link_call").unwrap();
         }
-        for at in &starts {
+        for at in starts.keys() {
             writeln!(names, "#define b_{at:x} {prefix}b_{at:x}").unwrap();
         }
         write(&out.join("symbols.h"), names)?;
@@ -478,10 +568,23 @@ pub(crate) fn emit_named(
             "#define STADO_RASTER_CLOCK 1\n".into(),
         )?;
     }
-    for (n, chunk) in chunks(&runs).enumerate() {
+    for (n, (chunk, unit)) in chunks(&runs).zip(units).enumerate() {
         let mut text = header.clone();
-        for block in chunk {
-            emit_block(&mut text, image, plan, &starts, block, timed)?;
+        for group in unit {
+            let head = chunk[group[0]][0].at;
+            writeln!(text, "\nvoid b_{head:x}(unsigned at_entry)\n{{").unwrap();
+            if group.len() > 1 {
+                text.push_str("    switch (at_entry) {\n");
+                for &j in &group[1..] {
+                    let at = chunk[j][0].at;
+                    writeln!(text, "    case 0x{at:x}: goto L{at:x};").unwrap();
+                }
+                text.push_str("    }\n");
+            }
+            for j in group {
+                emit_block(&mut text, image, plan, &starts, &chunk[j], timed)?;
+            }
+            text.push_str("}\n");
         }
         write(&out.join(format!("blocks_{n:04}.c")), text)?;
     }
@@ -519,12 +622,34 @@ mod tests {
 
     fn render(image: &Image, plan: &Plan) -> String {
         let runs = blocks(plan, 0);
-        let starts = runs.iter().map(|b| b[0].at).collect();
+        let starts = runs.iter().map(|b| (b[0].at, b[0].at)).collect();
         let mut text = String::new();
         for block in runs {
             emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
+    }
+
+    #[test]
+    fn diamond_and_loop_keep_independent_dispatch_entries() {
+        // JZ 5; INC AX; JMP 6; DEC AX; LOOP 0; RET
+        let (image, plan) = fixture(&[0x74, 3, 0x40, 0xeb, 1, 0x48, 0xe2, 0xf8, 0xc3]);
+        let runs = blocks(&plan, 0);
+        let (owners, units) = regions(&runs);
+        assert_eq!(
+            owners,
+            Owners::from([(0, 0), (2, 0), (5, 0), (6, 0), (8, 0)])
+        );
+        assert_eq!(units[0].len(), 1);
+        let mut c = String::new();
+        for block in &runs {
+            emit_block(&mut c, &image, &plan, &owners, block, false).unwrap();
+        }
+        assert_eq!(c.matches("goto L6;").count(), 2);
+        assert!(c.contains("goto L0;"));
+        let table = dispatch(&owners, 5, &plan, false, None);
+        assert!(table.contains("[0x5] = b_0,"));
+        assert!(table.contains("return b_0(0x5);"));
     }
 
     #[test]
@@ -537,7 +662,7 @@ mod tests {
                 &mut c,
                 &image,
                 &plan,
-                &BTreeSet::from([0]),
+                &Owners::from([(0, 0)]),
                 &blocks(&plan, 0)[0],
                 true,
             )
@@ -580,28 +705,34 @@ mod tests {
         // CALL 4; RET; LOOP 4; RET
         let (image, plan) = fixture(&[0xe8, 1, 0, 0xc3, 0xe2, 0xfe, 0xc3]);
         let c = render(&image, &plan);
-        let (call, rest) = c.split_once("void b_3(void)\n{").unwrap();
+        let (call, rest) = c.split_once("L3: {").unwrap();
         assert!(call.contains("PushWord(ip)"));
-        assert!(call.contains("__attribute__((musttail)) return b_4();"));
+        assert!(call.contains("__attribute__((musttail)) return b_4(0x4);"));
         assert!(!call.contains("fallthrough_ip"));
-        let (_, branch) = rest.split_once("void b_4(void)\n{").unwrap();
+        let (_, branch) = rest.split_once("L4: {").unwrap();
         assert!(branch.contains("ip += 2;\n    uint16_t fallthrough_ip = ip;"));
         assert_eq!(branch.matches("--wregs[CX]").count(), 1);
         let (_, edges) = branch.split_once("if (ip == fallthrough_ip)").unwrap();
-        assert!(edges.contains("return b_6();"));
-        assert!(edges.contains("return b_4();"));
-        assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
+        assert!(edges.contains("return b_6(0x6);"));
+        assert!(edges.contains("goto L4;"));
+        assert_eq!(c.matches("return tpc_dispatch(0);").count(), 2);
         assert!(!c.contains("memcmp"));
     }
 
     #[test]
     fn sparse_dispatch_reserves_zero_and_checks_before_indexing() {
         let plan = Plan::default();
-        let table = dispatch(&BTreeSet::from([0, 0x8000]), 0, &plan, false, None);
+        let table = dispatch(
+            &Owners::from([(0, 0), (0x8000, 0x8000)]),
+            0,
+            &plan,
+            false,
+            None,
+        );
         assert!(table.contains("[0x0] = 1,\n    [0x8000] = 2,"));
         assert!(table.contains("    0,\n    b_0,\n    b_8000,"));
         assert!(table.contains("at >= sizeof slots / sizeof slots[0] || !slots[at]"));
-        assert!(table.contains("return blocks[slots[at]]();"));
+        assert!(table.contains("return blocks[slots[at]](at);"));
     }
 
     #[test]
@@ -610,23 +741,24 @@ mod tests {
         let (image, mut plan) = fixture(&[0xff, 0xd0, 0x90, 0x90, 0xc3]);
         plan.roots.insert(3);
         let c = render(&image, &plan);
-        assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
-        assert!(c.contains("return b_3();"));
-        assert!(!c.contains("void b_4("));
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, false, None);
+        assert_eq!(c.matches("return tpc_dispatch(0);").count(), 2);
+        assert!(c.contains("return b_3(0x3);"));
+        assert!(!c.contains("L4:"));
+        let starts = Owners::from([(0, 0), (2, 2), (3, 3)]);
+        let table = dispatch(&starts, 0, &plan, false, None);
         assert!(table.contains("[0x3] = b_3,"));
         assert!(table.contains("|| !blocks[at]"));
-        assert!(table.contains("return b_0();"));
+        assert!(table.contains("return b_0(0x0);"));
         assert!(!table.contains("dos_vector") && !table.contains("vga"));
         // PUSHF; CALL FAR [bx] can reach a default interrupt vector.
         assert!(!chains_vectors(&plan));
         let (_, mut plan) = fixture(&[0x9c, 0xff, 0x1f, 0xcf]);
         assert!(chains_vectors(&plan));
-        let table = dispatch(&BTreeSet::from([0]), 0, &plan, false, None);
+        let table = dispatch(&Owners::from([(0, 0)]), 0, &plan, false, None);
         assert!(table.contains("if (!dos_vector())"));
         assert!(!table.contains("vesa_call") && !table.contains("irq_image"));
         plan.irq = true;
-        let table = dispatch(&BTreeSet::from([0, 2, 3]), 0, &plan, true, None);
+        let table = dispatch(&starts, 0, &plan, true, None);
         assert!(table.contains("irq_image = 1;"));
         assert!(table.contains("vga_hooked_image = 1;"));
         assert!(table.contains("if (!dos_vector() && !vesa_call())"));
@@ -652,7 +784,7 @@ mod tests {
         let c = render(&image, &plan);
         let lowered = lower::lower(&reloc::patch(&image, &plan.code[&0]).unwrap()).unwrap();
         assert!(c.contains(&lowered));
-        assert!(c.contains("return b_6();"));
+        assert!(c.contains("return b_6(0x6);"));
     }
 
     #[test]
@@ -665,12 +797,12 @@ mod tests {
         let (image, _) = fixture(&code);
         let plan = crate::discover::discover(&image).unwrap();
         let c = render(&image, &plan);
-        let (_, branch) = c.split_once("void b_10(void)\n{").unwrap();
+        let (_, branch) = c.split_once("L10: {").unwrap();
         let branch = branch.split_once("\n}").unwrap().0;
         assert!(branch.contains("(sregs[CS] - TPC_LOAD) * 16u + ip"));
         for at in ["d", "1000d"] {
             assert!(branch.contains(&format!("if (target == 0x{at}u)")));
-            assert!(branch.contains(&format!("return b_{at}();")));
+            assert!(branch.contains(&format!("return b_{at}(0x{at});")));
         }
         assert!(!branch.contains("tpc_dispatch"));
         assert!(branch.contains("unknown direct destination"));
@@ -692,12 +824,12 @@ mod tests {
             "resume_cs = sregs[CS], resume_ip = ip;",
             "dos_interrupt(0x28);",
             "if (sregs[CS] != resume_cs || ip != resume_ip)",
-            "return tpc_dispatch();",
-            "return b_2();",
-            "void b_2(void)\n{",
-            "void b_3(void)\n{",
+            "return tpc_dispatch(0);",
+            "return b_2(0x2);",
+            "L2: {",
+            "L3: {",
             "ip = PopWord(); sregs[CS] = PopWord(); do_popf();",
-            "return tpc_dispatch();",
+            "return tpc_dispatch(0);",
         ] {
             rest = rest.split_once(part).expect(part).1;
         }

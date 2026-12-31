@@ -102,7 +102,7 @@ def transfer_changes(output, blocks):
         asm = functions[name]
         expected = Counter(re.findall(r"\b(dos_interrupt|bios_refresh_ticks)\(", source))
         calls = Counter(re.findall(r"\bcallq?\s+\w+ <(dos_interrupt|bios_refresh_ticks)>", asm))
-        targets = set(re.findall(r"return (b_[0-9a-f]+|tpc_dispatch)\(\);", source))
+        targets = set(re.findall(r"return (b_[0-9a-f]+|tpc_dispatch)\(", source))
         jumps = set(re.findall(r"\bjmpq?\s+\w+ <(b_[0-9a-f]+|tpc_dispatch)>", asm))
         if calls != expected or jumps != targets:
             changes[name] = (f"calls {dict(expected)} -> {dict(calls)}, "
@@ -289,15 +289,27 @@ def source_check(path, text):
 
 
 def generated_blocks(directory):
-    blocks = {}
+    blocks, owners, regions = {}, {}, {}
     for path in directory.glob("blocks*.c"):
         text = path.read_text()
         for definition in re.finditer(
-                r"^void b_([0-9a-f]+)\(void\)\s*\{(.*?)^\}", text, re.M | re.S):
-            at = int(definition[1], 16)
-            require(at not in blocks, f"duplicate block {at:x}")
-            blocks[at] = definition[2]
-    return blocks
+                r"^void b_([0-9a-f]+)\(unsigned at_entry\)\n\{\n(.*?)^\}\n\}", text, re.M | re.S):
+            head = int(definition[1], 16)
+            body = definition[2] + "}\n"
+            regions[head] = body
+            labels = list(re.finditer(r"^L([0-9a-f]+): \{(.*?)^\}\n", body, re.M | re.S))
+            require(labels and int(labels[0][1], 16) == head, f"wrong region entry {head:x}")
+            switch = ""
+            if len(labels) > 1:
+                switch = "    switch (at_entry) {\n" + "".join(
+                    f"    case 0x{m[1]}: goto L{m[1]};\n" for m in labels[1:]) + "    }\n"
+            require(body == switch + "".join(m[0] for m in labels), f"incorrect region switch {head:x}")
+            for label in labels:
+                at = int(label[1], 16)
+                require(at not in blocks, f"duplicate block {at:x}")
+                blocks[at] = label[2]
+                owners[at] = head
+    return blocks, owners, regions
 
 
 def borland_walker(image):
@@ -393,7 +405,7 @@ def interrupt_exit(image, at, end, code):
     action = " ".join(re.sub(r"/\*.*?\*/", "", code, flags=re.S).split())
     save = "uint16_t resume_cs = sregs[CS], resume_ip = ip;"
     guard = ("if (sregs[CS] != resume_cs || ip != resume_ip) { "
-             "__attribute__((musttail)) return tpc_dispatch(); }")
+             "__attribute__((musttail)) return tpc_dispatch(0); }")
     require(action.startswith(save) and guard in action and
             len(save) < action.find("dos_interrupt(") < action.index(guard),
             f"missing interrupt guard at {at:x}")
@@ -514,27 +526,28 @@ def instruction_steps(body):
     require(not pending, "missing IP advance")
 
 
-def closure(rows, blocks, dispatch, entry, functions, image):
+def closure(rows, blocks, dispatch, entry, functions, image, owners):
     starts = set(blocks)
     require(entry in starts, f"missing entry {entry:x}")
     require({"tpc_run", "tpc_dispatch", "tpc_trap"} <= functions, "missing runtime symbols")
     linked = {int(f[2:], 16) for f in functions if re.fullmatch("b_[0-9a-f]+", f)}
-    require(starts == linked, "linked block set differs from generated definitions")
+    require(set(owners.values()) == linked, "linked region set differs from generated definitions")
     if "static const uint16_t slots[]" in dispatch:
         ordered = sorted(starts)
         slots = "".join(f"    [0x{at:x}] = {i},\n" for i, at in enumerate(ordered, 1))
-        pointers = "".join(f"    b_{at:x},\n" for at in ordered)
+        pointers = "".join(f"    b_{owners[at]:x},\n" for at in ordered)
         require(len(starts) <= 65535 and
                 ("static const uint16_t slots[] = {\n" + slots +
-                 "};\nstatic void (*const blocks[])(void) = {\n    0,\n" + pointers + "};") in dispatch
+                 "};\nstatic void (*const blocks[])(unsigned) = {\n    0,\n" + pointers + "};") in dispatch
                 and "at >= sizeof slots / sizeof slots[0] || !slots[at]" in dispatch
-                and "return blocks[slots[at]]();" in dispatch, "incorrect compact dispatch table")
+                and "return blocks[slots[at]](at);" in dispatch, "incorrect compact dispatch table")
     else:
         pairs = re.findall(r"\[0x([0-9a-f]+)\]\s*=\s*b_([0-9a-f]+)", dispatch)
         require(len(pairs) == len(starts) and
-                {(int(a, 16), int(b, 16)) for a, b in pairs} == {(a, a) for a in starts},
+                {(int(a, 16), int(b, 16)) for a, b in pairs} == set(owners.items())
+                and "return blocks[at](at);" in dispatch,
                 "dispatch table differs from generated definitions")
-    require(re.search(rf"void tpc_run\(void\)\s*\{{[^}}]*return b_{entry:x}\(\);", dispatch),
+    require(re.search(rf"void tpc_run\(void\)\s*\{{[^}}]*return b_{owners[entry]:x}\(0x{entry:x}\);", dispatch),
             "wrong initial transfer")
     require(dispatch.count("tpc_trap(") == 1 and
             'tpc_trap("unknown indirect destination", at);' in dispatch,
@@ -598,13 +611,21 @@ def closure(rows, blocks, dispatch, entry, functions, image):
                 f"unexpected or missing trap in b_{at:x}")
         if body.lstrip().startswith((
                 "if (IF && !--irq_budget && service_irq()) { "
-                "__attribute__((musttail)) return tpc_dispatch(); }",
+                "__attribute__((musttail)) return tpc_dispatch(0); }",
                 f"if (timed_block({len(steps)})) {{ "
-                "__attribute__((musttail)) return tpc_dispatch(); }")):
+                "__attribute__((musttail)) return tpc_dispatch(0); }")):
             expected.insert(0, "tpc_dispatch")
-        edges = re.findall(r"return (b_[0-9a-f]+|tpc_dispatch)\(\);", body)
-        require(edges == expected and body.count("musttail") == len(edges),
-                f"incorrect tail transfer in b_{at:x}: {edges} vs {expected}")
+        edges = re.findall(r"goto L[0-9a-f]+;|return (?:b_[0-9a-f]+|tpc_dispatch)\([^)]*\);", body)
+        transfers = []
+        for name in expected:
+            if name == "tpc_dispatch":
+                transfers.append("return tpc_dispatch(0);")
+            else:
+                dest = int(name[2:], 16)
+                transfers.append(f"goto L{dest:x};" if owners[dest] == owners[at] else
+                                 f"return b_{owners[dest]:x}(0x{dest:x});")
+        require(edges == transfers and body.count("musttail") == body.count("return "),
+                f"incorrect tail transfer at {at:x}: {edges} vs {transfers}")
     require(ends.keys() == rows.keys(), f"{len(rows.keys() - ends.keys())} manifest sites lack code")
     for site in missing_returns:
         require(pascal_exit(image, site, rows, ends) or borland_exit(image, site, rows, ends),
@@ -612,31 +633,32 @@ def closure(rows, blocks, dispatch, entry, functions, image):
     return dynamic
 
 
-def dispatch_controls(directory, starts, entry):
+def dispatch_controls(directory, owners, entry):
     """Run the actual generated dispatcher and loader trap with stub blocks.
 
     Check a known address, an in-range empty slot and an out-of-range slot.
     No guest code or DOS services are needed for these calls.
     """
+    starts = set(owners)
     source = """
 #define main loader_main
 #include "common/loader.c"
 #undef main
 #include "blocks_dispatch.c"
 void dos_init(int argc, char **argv) {}
-void unexpected(void) { exit(77); }
+void unexpected(unsigned at) { exit(77); }
 int main(int argc, char **argv) {
     sregs[CS] = strtoul(argv[1], NULL, 16);
     ip = strtoul(argv[2], NULL, 16);
     wregs[AX] = 0x1234;
-    tpc_dispatch();
+    tpc_dispatch(0);
     return 78;
 }
 """
-    source += f"void b_{entry:x}(void) {{ exit(0); }}\n"
+    source += f"void b_{owners[entry]:x}(unsigned at) {{ exit(at == {entry} ? 0 : 77); }}\n"
     source += "".join(
-        f'void b_{site:x}(void) __attribute__((alias("unexpected")));\n'
-        for site in starts if site != entry
+        f'void b_{site:x}(unsigned) __attribute__((alias("unexpected")));\n'
+        for site in set(owners.values()) if site != owners[entry]
     )
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
@@ -674,24 +696,33 @@ def graph_controls():
         0: "    ip += 2;\n    uint16_t resume_cs = sregs[CS], resume_ip = ip;\n"
            "    { dos_interrupt(0x21); /* AH={} entries={0} resume=2 */ }\n"
            "    if (sregs[CS] != resume_cs || ip != resume_ip) {\n"
-           "        __attribute__((musttail)) return tpc_dispatch();\n    }\n"
-           "    __attribute__((musttail)) return b_2();",
-        2: "    ip += 2;\n    __attribute__((musttail)) return tpc_dispatch();",
-        4: "    ip += 1;\n    __attribute__((musttail)) return tpc_dispatch();",
-        5: "    ip += 2;\n    __attribute__((musttail)) return b_4();",
+           "        __attribute__((musttail)) return tpc_dispatch(0);\n    }\n"
+           "    __attribute__((musttail)) return b_2(0x2);",
+        2: "    ip += 2;\n    __attribute__((musttail)) return tpc_dispatch(0);",
+        4: "    ip += 1;\n    __attribute__((musttail)) return tpc_dispatch(0);",
+        5: "    ip += 2;\n    __attribute__((musttail)) return b_4(0x4);",
     }
     dispatch = ('tpc_trap("unknown indirect destination", at);\n'
-                'void tpc_run(void) {return b_0();}\n') + "".join(
+                'return blocks[at](at);\nvoid tpc_run(void) {return b_0(0x0);}\n') + "".join(
         f"[0x{i:x}] = b_{i:x},\n" for i in blocks)
     functions = {"tpc_run", "tpc_dispatch", "tpc_trap"} | {f"b_{i:x}" for i in blocks}
 
+    owners = {i: i for i in blocks}
+
     def check(code=blocks, table=dispatch, sites=rows):
-        return closure(sites, code, table, 0, functions, image)
+        return closure(sites, code, table, 0, functions, image, owners)
 
     require(check() == 3, "wrong dynamic transfer count")
+    local = {**blocks, 5: "    ip += 2;\n    goto L4;"}
+    grouped = {**owners, 4: 5}
+    shared = dispatch.replace("[0x4] = b_4", "[0x4] = b_5")
+    closure(rows, local, shared, 0, functions - {"b_4"}, image, grouped)
+    rejected(lambda: closure(rows, local, dispatch, 0, functions - {"b_4"}, image, grouped),
+             "dispatch table")
+    rejected(lambda: check({**blocks, 5: blocks[5].replace("0x4", "0x5")}), "tail transfer")
     terminal = blocks[0].replace("0x21", "0x20").replace(
-        "__attribute__((musttail)) return b_2();", 'tpc_trap("unexpected continuation", 0x0u);')
-    closure(rows, {**blocks, 0: terminal}, dispatch, 0, functions, b"\xcd\x20" + image[2:])
+        "__attribute__((musttail)) return b_2(0x2);", 'tpc_trap("unexpected continuation", 0x0u);')
+    closure(rows, {**blocks, 0: terminal}, dispatch, 0, functions, b"\xcd\x20" + image[2:], owners)
     rejected(lambda: check({**blocks, 0: terminal.replace("0x20", "0x21")}), "trap")
     rejected(lambda: check(sites={**rows, 0: ("int", "native", [])}), "unreported seam")
     rejected(lambda: check(table=dispatch.replace("[0x5]", "[0x6]")), "dispatch table")
@@ -739,14 +770,14 @@ def audit(exe, output, directory):
                               r"fs::read(?!\(&exe\))", generator, re.I),
                 f"{path}: review extra generator input or external command")
     rows = manifest((directory / "manifest.tsv").read_text(), len(image))
-    blocks = generated_blocks(directory)
+    blocks, owners, regions = generated_blocks(directory)
     dispatch = (directory / "blocks_dispatch.c").read_text()
-    dynamic = closure(rows, blocks, dispatch, entry, functions, image)
-    print(linked_transfers(output, blocks, directory, TOOL / "src/runtime",
+    dynamic = closure(rows, blocks, dispatch, entry, functions, image, owners)
+    print(linked_transfers(output, regions, directory, TOOL / "src/runtime",
                            os.getenv("STADO_OPT", "-O3")))
     counts = Counter(kind for _, kind, _ in rows.values())
     require(counts["seam"], "no service seams")
-    dispatch_controls(directory, set(blocks), entry)
+    dispatch_controls(directory, owners, entry)
     print(f"{output}: {len(blocks)} blocks, {counts['native']} native, "
           f"{counts['seam']} seams, {dynamic} dynamic transfers, "
           "dispatch controls passed")

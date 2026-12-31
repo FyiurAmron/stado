@@ -102,7 +102,8 @@ Set `CCACHE_DISABLE=1` to bypass it.
    then resolves known jump tables, callbacks and function pointers
    iteratively.
 2. The generator applies MZ relocations, verifies the control-flow graph and
-   emits one C function per basic block. Direct transfers become tail calls.
+   emits C. MZ blocks can share a C function. Direct transfers use local
+   jumps or tail calls.
    Returns and indirect transfers dispatch by guest `CS:IP`.
 3. The runtime maintains x86 registers, flags and guest memory. Interrupts
    invoke native services or branch to installed guest handlers.
