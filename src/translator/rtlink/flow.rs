@@ -401,6 +401,16 @@ impl<'a> Flow<'a> {
                 plan.roots.insert(target);
             }
         };
+        if site.section.is_none() && i.bytes == [0xcd, 0x33] {
+            if let Some(handler) = crate::vectors::mouse(self.decoder, self.image, cs, key) {
+                if linear(handler) >= self.m.resident {
+                    return Err("RTLink/Plus: nonresident mouse callback".into());
+                }
+                root(handler.1);
+                plan.mouse.insert(handler);
+                plan.irq = true;
+            }
+        }
         if i.bytes == [0xcd, 0x21] {
             if let [.., 0xb0, n, 0xb4, 0x25, 0xba, l, h]
             | [.., 0x0e, 0x1f, 0xb8, n, 0x25, 0xba, l, h] = before

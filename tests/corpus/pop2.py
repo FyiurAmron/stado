@@ -147,7 +147,7 @@ def malformed(image, end, manager, parts):
         yield image[:pos] + b"\xff\xff" + image[pos + 2:], diagnostic
 
 
-def translate(stado, directory, version, image, layout, native):
+def translate(stado, directory, version, image, layout, native, mouse):
     end, manager, parts, refs, target, jumps = layout
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp)
@@ -181,7 +181,7 @@ def translate(stado, directory, version, image, layout, native):
             script = Path(__file__).with_suffix(".sh").resolve()
             subprocess.run(["bash", script, str(SLOT_SIZE), str(TRACE_CAPACITY)], cwd=work,
                            env=dict(os.environ, TMPDIR=tmp), check=True)
-            sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version))
+            sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version, mouse))
     setup = directory / "SETUP.EXE"
     if setup.is_file():
         crc, address = SETUP[version.removesuffix("-alt")]
@@ -219,7 +219,7 @@ def check_trace(trace, parts, reload):
         raise ValueError(f"unexpected save transfers: {transfers}")
 
 
-def play_native(runner, directory, parts, saved, version):
+def play_native(runner, directory, parts, saved, version, mouse):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp)
         save = work / "PRINCE.SAV"
@@ -228,6 +228,8 @@ def play_native(runner, directory, parts, saved, version):
         env.update(TPC_DIR=tmp, HOME=tmp, TMPDIR=tmp, STADO_SDL_WINDOW="1",
                    SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
         args = [runner, "NOLOADSOUND", "NOSOUNDS"]
+        if mouse:
+            env["STADO_MOUSE_ENABLED"] = "on"
         if saved is not None:
             env["POP2_RELOAD"] = "1"
             if version == "1.1-alt":
@@ -308,6 +310,7 @@ def main():
     parser.add_argument("--stado", type=Path, help="check translation and optional SETUP.EXE")
     parser.add_argument("--reference", action="store_true", help="save and load under DOSBox-X")
     parser.add_argument("--native", action="store_true", help="run the Linux SDL3 test with --stado")
+    parser.add_argument("--mouse", action="store_true", help="enable SDL mouse input in the native test")
     args = parser.parse_args()
     if args.native and not args.stado:
         parser.error("--native requires --stado")
@@ -317,7 +320,7 @@ def main():
         if args.stado or args.reference:
             SCRATCH.mkdir(parents=True, exist_ok=True)
         if args.stado:
-            translate(args.stado.resolve(), args.directory, version, image, layout, args.native)
+            translate(args.stado.resolve(), args.directory, version, image, layout, args.native, args.mouse)
         if args.reference:
             dosbox = find_dosbox()
             files = resources(args.directory, image, version)

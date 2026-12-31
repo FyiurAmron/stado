@@ -18,12 +18,21 @@ pub(crate) fn mouse(decoder: &Decoder, image: &Image, cs: u16, at: usize) -> Opt
     let before = image.code.get(linear((cs, 0))..at)?;
     [14, 11].into_iter().find_map(|len| {
         let start = before.len().checked_sub(len)?;
-        let [service, events, src, dest, offset] = decoder.sequence(before, start)?;
+        let [a, b, c, d, e] = decoder.sequence(before, start)?;
+        if e.at + e.bytes.len() != before.len() {
+            return None;
+        }
+        let (service, events, src, dest, offset) = if a.is(Push, &[R(CS)]) {
+            (e, c, a, b, d)
+        } else if a.opcode == Mov && matches!(a.ops.first(), Some(R(CX))) {
+            (e, a, b, c, d)
+        } else {
+            (a, b, c, d, e)
+        };
         if service.opcode != Mov
             || !matches!(service.ops[..], [R(AX), Imm(0x0c | 0x14)])
             || events.opcode != Mov
             || !matches!(events.ops[..], [R(CX), Imm(mask)] if mask as u8 != 0)
-            || offset.at + offset.bytes.len() != before.len()
             || image
                 .relocs
                 .range((at - len).saturating_sub(1)..at + 2)
@@ -233,6 +242,19 @@ mod tests {
             cs: 0,
             ip: 0,
             relocs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn mouse_service_can_follow_the_callback_arguments() {
+        let decoder = Decoder::new(false).unwrap();
+        for args in [[0x0e, 7, 0xb9, 31, 0], [0xb9, 1, 0, 0x0e, 7]] {
+            let mut img = image(&args);
+            img.code
+                .extend([0xba, 14, 0, 0xb8, 12, 0, 0xcd, 0x33, 0xc3, 0xcb]);
+            assert_eq!(mouse(&decoder, &img, 0, 11), Some((0, 14)));
+            img.relocs.insert(6);
+            assert_eq!(mouse(&decoder, &img, 0, 11), None);
         }
     }
 

@@ -3,15 +3,16 @@
 All three English DOS releases pass static verification with zero trap
 sites. Native Linux SDL3 runs reach the rooftops, save two slots and reload
 the second through the manual-symbol prompt. The [optional corpus
-target](ext/POP2/TARGET.md) uses a local installation. Testing covers silent
-keyboard play only. No manual answer is supplied.
+target](ext/POP2/TARGET.md) uses a local installation. `--native --mouse`
+checks INT 33h callback installation during the keyboard playthrough on
+1.0 and 1.1-alt. No manual answer is supplied.
 
 | Release | EXE bytes | MZ end (exclusive) | Entry CS:IP | Shared address | Instructions |
 | --- | ---: | ---: | --- | --- | ---: |
 | Initial (IR) | 290,415 | `0x2543d` | `2203:0678` | `2344:08f0` | 92,936 |
-| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` | 93,658 |
+| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` | 93,751 |
 | 1.1 | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,787 |
-| 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,347 |
+| 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,440 |
 
 The alternate 1.1 image has the same compressed code overlays, startup
 data and opening resources. The reload screen differs. Check its own

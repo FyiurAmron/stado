@@ -33,7 +33,7 @@ static const struct event load[] = {
 };
 
 static bool mode13, palette_set, pit, timer, keyboard, roofs, prompt, quit;
-static unsigned transfers;
+static unsigned transfers, installations;
 
 int __wrap_backend_scan(void)
 {
@@ -103,6 +103,8 @@ void __wrap_dos_interrupt(uint8_t n)
         timer = true;
     if (n == 9)
         keyboard = true;
+    if (n == 0x33 && ax == 12 && wregs[CX])
+        ++installations;
     if (n == 0x21 && (ax == 0x4200 || slot)) {
         assert(count < TRACE_CAPACITY);
         calls[count][0] = ax;
@@ -112,6 +114,7 @@ void __wrap_dos_interrupt(uint8_t n)
     }
     if (n == 0x21 && ax == 0x4c00) {
         assert(mode13 && palette_set && pit && timer && keyboard && roofs && quit);
+        assert((installations != 0) == (getenv("STADO_MOUSE_ENABLED") != NULL));
         assert(!getenv("POP2_RELOAD") || prompt);
         assert(fwrite(calls, sizeof *calls, count, stdout) == count);
     }

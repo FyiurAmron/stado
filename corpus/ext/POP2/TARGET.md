@@ -29,7 +29,8 @@ Relaunch and use Alt-L, Tab, Enter to load `c`. The game requests a symbol
 from the manual. The automated test quits there with Alt-Q.
 
 The supplied `.stado-config` selects keyboard input with `mouse.enabled = off`.
-The optional INT 33h mouse callback is unsupported. Leave the sound options
+Use `STADO_MOUSE_ENABLED=on` to enable the resident INT 33h callbacks.
+Leave the sound options
 on the command line: the build stages empty sound indexes and a fresh zeroed
 `CONFIG.DAT`. Existing settings and saves are kept. Move the old output
 directory aside before changing releases. Bulk builds skip POP2 when
