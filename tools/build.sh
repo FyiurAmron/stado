@@ -11,6 +11,7 @@ usage() {
     echo "usage: $0 [--target linux|windows] [--backend mini|sys|sdl3] [--join OTHER.EXE | --driver FILE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
     echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
+    echo "  STADO_JOBS sets the number of parallel C compilations (default: available CPUs, up to 8)." >&2
     echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
@@ -49,6 +50,14 @@ while [[ ${1:-} == --* ]]; do
 done
 [[ $# == 2 && -n $2 ]] || usage
 source "$here/tools/toolchain.sh"
+jobs=${STADO_JOBS-}
+if [[ ! -v STADO_JOBS ]]; then
+    jobs=$(nproc)
+    if ((jobs > 8)); then jobs=8; fi
+elif [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
+    echo "STADO_JOBS must be a positive integer" >&2
+    exit 2
+fi
 if [[ ! -f $1 || ! -r $1 ]]; then
     echo "Missing DOS executable: $1" >&2
     exit 1
@@ -101,8 +110,18 @@ C
 cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
     --bin stado -- "${options[@]}" "$exe" "$work/gen"
 
-# Each generated chunk gets its own compiler process. Keep only one active
-# and avoid whole-program optimization across thousands of block functions.
+# Each image has its own object directory. Wait for all chunks before
+# expanding the object globs so link order is independent of completion order.
+compile_image() {
+    local dir=$1
+    shift
+    if [[ $jobs == 1 ]]; then
+        "$cc" "${flags[@]}" "$@" -c "$dir"/*.c
+    else
+        printf '%s\0' "$dir"/*.c | xargs -0 -n 1 -P "$jobs" -- "$cc" "${flags[@]}" "$@" -c
+    fi
+}
+
 (
     cd "$work"
     limit="$(ulimit -Sv)"
@@ -137,11 +156,11 @@ cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
         (
             cd "obj_$i"
             dir="../gen/joined_$i"
-            "$cc" "${flags[@]}" -include "$dir/symbols.h" -c "$dir"/*.c
+            compile_image "$dir" -include "$dir/symbols.h"
         )
         extra+=("obj_$i"/*.o)
     done
-    "$cc" "${flags[@]}" -c gen/*.c
+    compile_image gen
     "$cc" -o "$runner" blocks*.o image.o "${extra[@]}" -Wl,--whole-archive \
         libstado-common.a "libstado-$backend.a" -Wl,--no-whole-archive "${libs[@]}"
 )

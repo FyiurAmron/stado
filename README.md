@@ -88,7 +88,9 @@ is performed.
 `manifest.tsv` to `OUTPUT.gen/`. Both the executable and generated sources
 contain original program bytes. `CC` selects the Linux compiler, `WINCC`
 selects the Windows cross-compiler and `STADO_OPT` sets the optimization
-level (default `-O3`).
+level (default `-O3`). Generated C files compile in parallel (up to 8 jobs
+by default, limited by available CPUs). Set `STADO_JOBS=1` for serial
+compilation or choose another positive job count.
 
 ## Translation
 

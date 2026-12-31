@@ -1,4 +1,5 @@
 """Build a three-image runner from synthetic MZ inputs with overlapping IPs."""
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -35,8 +36,14 @@ def main():
         build = [ROOT / "tools/build.sh", "--join", inputs / "b.exe", "--join",
                  inputs / "C.EXE", inputs / "A.EXE"]
         runner = work / "runner"
-        subprocess.run([*build, runner], check=True)
-        subprocess.run([runner], cwd=work, timeout=5, check=True)
+        for jobs in ("1", "2"):
+            subprocess.run([*build, runner], env=dict(os.environ, STADO_JOBS=jobs), check=True)
+            subprocess.run([runner], cwd=work, timeout=5, check=True)
+        for jobs in ("0", "-1", "many"):
+            result = subprocess.run([*build, runner], env=dict(os.environ, STADO_JOBS=jobs),
+                                    capture_output=True)
+            if result.returncode != 2 or b"STADO_JOBS" not in result.stderr:
+                raise ValueError(f"accepted invalid STADO_JOBS={jobs!r}")
         for args, message in [
             ([*build, inputs / "b.exe"], b"replace an input"),
             ([*build[:4], inputs / "b.exe", build[-1], runner], b"duplicate linked DOS name"),
