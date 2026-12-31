@@ -30,6 +30,7 @@ DRIVERS = {
     "MISC.EXE": 0xd3028214,
     "NSOUND.CVL": 0x9318cc55,
     "ISOUND.CVL": 0x2a7618bc,
+    "ASOUND.CVL": 0xc903b4dd,
     "MGRAPHIC.EXE": 0x636f5f27,
     "EGRAPHIC.EXE": 0xcfdbd350,
     "TGRAPHIC.EXE": 0xee1cf4b0,
@@ -298,7 +299,7 @@ def compare(stado, directory, image, truncated, expanded, edges, end):
 
 
 GRAPHICS = {"vga": 1, "mcga": 2, "ega": 3}
-SOUND = {"none": (1, "NSOUND.CVL"), "speaker": (2, "ISOUND.CVL")}
+SOUND = {"none": (1, "NSOUND.CVL"), "speaker": (2, "ISOUND.CVL"), "adlib": (4, "ASOUND.CVL")}
 
 
 def stage(home, directory, image, graphics, sound):

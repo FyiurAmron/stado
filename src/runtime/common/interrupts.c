@@ -189,6 +189,7 @@ uint8_t port_in(uint16_t port)
     if (vga_port(port))
         return vga_in(port);
     switch (port) {
+    case 0xb8a: case 0xb8b: return 0xff; /* absent auxiliary FM ports */
     case 0x20: return 0; /* no request waits, no service is marked */
     case 0x21: return pic_mask;
 #ifdef STADO_LE
@@ -220,6 +221,7 @@ void port_out(uint16_t port, uint8_t value)
         return;
     }
     switch (port) {
+    case 0xb8a: case 0xb8b: return;
     case 0x20:
         if (value == 0x20 || value == 0x60)
             timer_in_service = 0;

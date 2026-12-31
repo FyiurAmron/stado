@@ -22,6 +22,8 @@ and, on 475.01, a distinct SVE checksum.
 Add `ISOUND.CVL` before building for PC speaker sound (choice 2). Test with
 `--sound speaker`. The Linux fixture checks for nonzero SDL samples during
 the new game. Enabling sound sets bit 4 at SVE offset 35492 in DOSBox-X.
+For AdLib/Sound Blaster (choice 4), add `ASOUND.CVL` and use `--sound adlib`.
+The driver probes auxiliary ports before checking the OPL timers at `388h`.
 
 Pass a 475.01 installation directory as the first argument to test that
 revision. Build its own runner with `tools/build.sh --backend sdl3` and the

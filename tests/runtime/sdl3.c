@@ -45,6 +45,8 @@ static void adlib(void)
 {
     opl(4, 0x60);
     opl(4, 0x80);
+    port_out(0xb8a, 0);
+    assert(port_in(0xb8b) == 0xff);
     assert(!(port_in(0x388) & 0xe0));
     opl(2, 255);
     opl(4, 0x21);
