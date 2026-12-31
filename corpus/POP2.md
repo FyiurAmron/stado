@@ -1,8 +1,7 @@
 # Prince of Persia 2: The Shadow and the Flame
 
-All three English DOS releases pass static verification with zero trap
-sites. Native Linux SDL3 runs reach the rooftops, save two slots and reload
-the second through the manual-symbol prompt. The [optional corpus
+Native Linux SDL3 runs reach the rooftops, save two slots and reload
+the second. The [optional corpus
 target](ext/POP2/TARGET.md) uses a local installation. `--native --mouse`
 checks INT 33h callback installation during the keyboard playthrough on
 1.0 and 1.1-alt. No manual answer is supplied.
@@ -10,9 +9,12 @@ checks INT 33h callback installation during the keyboard playthrough on
 | Release | EXE bytes | MZ end (exclusive) | Entry CS:IP | Shared address | Instructions |
 | --- | ---: | ---: | --- | --- | ---: |
 | Initial (IR) | 290,415 | `0x2543d` | `2203:0678` | `2344:08f0` | 92,936 |
-| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` | 93,751 |
+| 1.0 | 292,865 | `0x25a15` | `223e:0678` | `2382:08e8` | 95,071 |
 | 1.1 | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,787 |
-| 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 94,440 |
+| 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 95,824 |
+
+Counts exclude external drivers. IR and original 1.1 counts predate
+discovery of the resident mouse and audio handlers and of the cutscene callbacks.
 
 The alternate 1.1 image has the same compressed code overlays, startup
 data and opening resources. The reload screen differs. Check its own
@@ -21,7 +23,7 @@ scanlines and the same slot transfers and save digest.
 ## Reproduce
 
 Use an original `PRINCE.EXE` with uppercase filenames. The
-[probe](../tests/corpus/pop2.py) checks SHA-256 against the three known
+[probe](../tests/corpus/pop2.py) checks SHA-256 against the four known
 images. Some IR and 1.0 distributions name the original `UNCRKD.EXE`;
 check the hash before staging it as `PRINCE.EXE` in a separate directory.
 See the [release comparison](https://github.com/ToolAssisted-run/SDLPoP2/blob/master/docs/VERSIONS.md).
@@ -75,7 +77,7 @@ releases write the same 19,498-byte `PRINCE.SAV`: a 252-byte header and
 two identical 9,623-byte records. The second run selects `c` with Alt-L,
 Tab, Enter. The game seeks to byte 9,875, reads the record and writes it
 back unchanged. Alt-Q exits with DOS status 0 in both runs. The load test
-ends at the manual-symbol prompt; it does not verify resumed play.
+stops after the reload screen; it does not verify resumed play.
 Expected save SHA-256:
 `8dd746a6cf4b3796bf20f07fc2d177041d63a8e3a2bfe16875ecf73379b20922`.
 

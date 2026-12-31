@@ -143,6 +143,18 @@ fn mapped(file: &[u8]) -> (Image, Manager, Plan) {
 }
 
 #[test]
+fn resident_audio_callback_requires_a_matching_prologue() {
+    let mut file = sample();
+    file[M + 0x678..M + 0x67e].copy_from_slice(&[0x0e, 0xb8, 0x00, 0x04, 0x50, 0xcb]);
+    let handler = [0xfc, 0x50, 0x53, 0x51, 0x52, 0x57, 0x56, 0x1e, 6, 0xcf];
+    file[M + 0x400..M + 0x400 + handler.len()].copy_from_slice(&handler);
+    let (_, _, plan) = mapped(&file);
+    assert!(plan.irq && plan.roots.contains(&(BASE + 0x400)));
+    file[M + 0x400] = 0xcb;
+    assert!(!mapped(&file).2.roots.contains(&(BASE + 0x400)));
+}
+
+#[test]
 fn mapped_verification_preserves_both_owners_and_gate_selection() {
     let (image, m, mut plan) = mapped(&sample());
     let verify = |p: &Plan| crate::verify::verify_plan(&image, p, m.discover(&image).unwrap());

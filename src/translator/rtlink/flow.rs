@@ -249,8 +249,76 @@ impl<'a> Flow<'a> {
                 i.fallthrough = false;
             }
         }
+        // A timer registration passes DS:DX storage, CS:DX handler and AX
+        // period to a far procedure in this segment.
+        if site.section.is_none() && matches!(i.bytes[..], [0xe8, _, _]) {
+            if let [.., 0x1e, 0x52, 0xba, l, h, 0x0e, 0x52, 0x50, 0x0e] = before {
+                let off = u16::from_le_bytes([*l, *h]);
+                if d.get(linear((cs, off))..self.m.resident)
+                    .and_then(|s| s.strip_prefix(&[0x50, 0x53, 0x51, 0x52, 0x1e]))
+                    .is_some_and(|s| {
+                        matches!(
+                            s.strip_prefix(&[0xfc]).unwrap_or(s),
+                            [0xb8, _, _, 0x8e, 0xd8, 0x8b, 0x0e, _, _, 0xe3, ..]
+                        )
+                    })
+                {
+                    root(off);
+                    plan.irq = true;
+                }
+            }
+        }
+        // Asynchronous playback passes a completion handler in DI:SI or
+        // on the stack. Both forms save the interrupted register set.
+        let completion = |off| {
+            d.get(linear((cs, off))..self.m.resident).is_some_and(|s| {
+                s.starts_with(&[0xfc, 0x50, 0x53, 0x51, 0x52, 0x57, 0x56, 0x1e, 6])
+            })
+        };
+        if site.section.is_none() && matches!(i.bytes[..], [0xff, 0x1e, _, _]) {
+            if let [.., 0xbf, a, b, 0xbe, l, h, 0xb0, 7] = before {
+                let off = u16::from_le_bytes([*l, *h]);
+                if self.image.relocs.contains(&(key - 7))
+                    && u16::from_le_bytes([*a, *b]) == cs
+                    && completion(off)
+                {
+                    root(off);
+                    plan.irq = true;
+                }
+            }
+        }
         // A far handler passed as MOV AX,offset; PUSH CS; PUSH AX.
         if i.bytes == [0x50] {
+            if let [.., 0x0e, 0xb8, l, h] | [.., 0xb8, l, h, 0x0e] = before {
+                let off = u16::from_le_bytes([*l, *h]);
+                if site.section.is_none()
+                    && (completion(off)
+                        || d.get(linear((cs, off))..self.m.resident).is_some_and(|s| {
+                            matches!(
+                                s,
+                                [
+                                    0x50,
+                                    0x53,
+                                    0x51,
+                                    0x52,
+                                    0x1e,
+                                    6,
+                                    0xb8,
+                                    _,
+                                    _,
+                                    0x8e,
+                                    0xd8,
+                                    0xfe,
+                                    0x0e,
+                                    ..
+                                ]
+                            )
+                        }))
+                {
+                    root(off);
+                    plan.irq = true;
+                }
+            }
             // The decompressor passes its refill callback in the reverse
             // order: PUSH CS; MOV AX,offset; PUSH AX.
             if let [.., 0x0e, 0xb8, l, h] = before {
