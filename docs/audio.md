@@ -80,9 +80,15 @@ SDL audio initialization and window creation. MIDI is off until
 
 Select MPU-401 UART at `330h` in the DOS program. The runtime forwards
 channel messages, including running status, and releases notes on reset,
-image replacement and normal exit. System messages, SysEx, MIDI input
-and intelligent mode are unsupported. The destination supplies the sound.
+image replacement and normal exit. The destination supplies the sound.
 Games that only write AdLib registers need `sdl3` for FM music.
+
+For an external MT-32 or compatible synthesizer, also set `STADO_MT32=1`.
+This permits guest writes to the selected device, including patch changes
+and resets. Only enable it for trusted programs. The UART accepts Roland
+model `16h` DT1 packets with a valid checksum and up to 256 data bytes.
+Other system messages are discarded. MIDI input and intelligent mode are
+unsupported.
 
 ## Runner dependencies
 

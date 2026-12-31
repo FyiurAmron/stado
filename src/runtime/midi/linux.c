@@ -45,6 +45,18 @@ int backend_midi_open(void)
     return 0;
 }
 
+void backend_midi_sysex(uint8_t *bytes, unsigned size)
+{
+    snd_seq_event_t event;
+    snd_seq_ev_clear(&event);
+    snd_seq_ev_set_sysex(&event, size, bytes);
+    snd_seq_ev_set_source(&event, source);
+    snd_seq_ev_set_subs(&event);
+    snd_seq_ev_set_direct(&event);
+    if (snd_seq_event_output_direct(seq, &event) < 0)
+        fprintf(stderr, "stado: ALSA MIDI upload failed\n");
+}
+
 void backend_midi_send(uint32_t message)
 {
     unsigned char bytes[] = {message, message >> 8, message >> 16};

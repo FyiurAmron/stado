@@ -45,3 +45,17 @@ void backend_midi_send(uint32_t message)
 {
     midiOutShortMsg(midi, message);
 }
+
+void backend_midi_sysex(uint8_t *bytes, unsigned size)
+{
+    MIDIHDR header = {.lpData = (LPSTR)bytes, .dwBufferLength = size};
+    if (midiOutPrepareHeader(midi, &header, sizeof header)) {
+        fprintf(stderr, "stado: cannot prepare WinMM MIDI upload\n");
+        return;
+    }
+    if (midiOutLongMsg(midi, &header, sizeof header))
+        fprintf(stderr, "stado: WinMM MIDI upload failed\n");
+    /* WinMM owns both buffers until playback completes. */
+    while (midiOutUnprepareHeader(midi, &header, sizeof header) == MIDIERR_STILLPLAYING)
+        Sleep(1);
+}

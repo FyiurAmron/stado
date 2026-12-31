@@ -28,6 +28,7 @@ int backend_audio(void) { return 0; }
 int backend_mouse(struct backend_mouse *state) { (void)state; return 0; }
 int backend_midi_open(void) { return 0; }
 void backend_midi_send(uint32_t message) { (void)message; }
+void backend_midi_sysex(uint8_t *bytes, unsigned size) { (void)bytes; (void)size; }
 void backend_pcm(const uint8_t *data, unsigned length, unsigned rate)
 {
     (void)data;

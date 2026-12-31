@@ -75,6 +75,7 @@ backend_joystick
 backend_key
 backend_midi_open
 backend_midi_send
+backend_midi_sysex
 backend_mouse
 backend_opl
 backend_pcm
@@ -99,7 +100,7 @@ for fixture in "${fixtures[@]}"; do
     elif [[ $fixture == sdl3 ]]; then
         wrap=(-Wl,--wrap=OPL3_GenerateResampled)
     elif [[ $fixture == midi ]]; then
-        wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send)
+        wrap=(-Wl,--wrap=backend_midi_open,--wrap=backend_midi_send,--wrap=backend_midi_sysex)
     elif [[ $fixture == sys ]]; then
         wrap=(-Wl,--wrap=backend_pcm)
     elif [[ $fixture == vga ]]; then
