@@ -244,6 +244,55 @@ pub(crate) fn source(out: &mut String, drivers: &[Driver]) {
     out.push_str("};\n#include \"driver_table.h\"\n");
 }
 
+// CMP BX,max; JG/JA past the call; save registers and load DS; SHL BX,1;
+// CALL CS:[BX+table]. The signed guard assumes a nonnegative argument.
+fn indexed_calls(image: &Image, site: usize) -> Option<BTreeSet<usize>> {
+    let [0x2e, 0xff, 0x97, l, h] = *image.code.get(site..site + 5)? else {
+        return None;
+    };
+    let before = &image.code[..site];
+    let before = match before {
+        [rest @ .., 0x33, 0xc0, 0x2e, 0xa3, _, _] | [rest @ .., 0x33, 0xc0] => rest,
+        _ => before,
+    };
+    let [saved @ .., 0x1e, 0xb8, _, _, 0x8e, 0xd8, 0xd1, 0xe3] = before else {
+        return None;
+    };
+    let guard = match saved {
+        [rest @ .., 0x57, 0x56] | [rest @ .., 0x56, 0x57] => rest,
+        _ => saved,
+    };
+    let [.., 0x83, 0xfb, max @ 0..=127, 0x7f | 0x77, skip] = guard else {
+        return None;
+    };
+    if *skip > 127 || guard.len() + usize::from(*skip) < site + 5 {
+        return None;
+    }
+    let base = usize::from(u16::from_le_bytes([l, h]));
+    near_table(image, base, usize::from(*max) + 1)
+}
+
+fn near_table(image: &Image, base: usize, count: usize) -> Option<BTreeSet<usize>> {
+    let end = base + count * 2;
+    if image
+        .relocs
+        .range(base.saturating_sub(1)..end)
+        .next()
+        .is_some()
+    {
+        return None;
+    }
+    image
+        .code
+        .get(base..end)?
+        .chunks_exact(2)
+        .map(|p| {
+            let target = word(p, 0);
+            (target < image.code.len() && !(base..end).contains(&target)).then_some(target)
+        })
+        .collect()
+}
+
 // A near callback slot can be assigned either an immediate offset or a
 // register just loaded with LEA. Only combine stores to the same CS word
 // in this module. Segment fixups cannot be near offsets.
@@ -254,6 +303,11 @@ pub(crate) fn resolve(
 ) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut targets = crate::indirect::resolve(image, code, visited);
     for (&site, call) in code {
+        if call.opcode == Opcode::Call {
+            if let Some(entries) = indexed_calls(image, site) {
+                targets.entry(site).or_default().extend(entries);
+            }
+        }
         let [slot @ Op::Mem {
             seg: Reg::CS,
             base: Reg::Absent,
@@ -327,6 +381,25 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_call_table_requires_complete_near_offsets() {
+        let mut image = Image {
+            code: vec![
+                0x83, 0xfb, 1, 0x7f, 15, 0x57, 0x56, 0x1e, 0xb8, 0, 0, 0x8e, 0xd8, 0xd1, 0xe3,
+                0x2e, 0xff, 0x97, 22, 0, 0xc3, 0xc3, 20, 0, 21, 0,
+            ],
+            cs: 0,
+            ip: 0,
+            relocs: BTreeSet::new(),
+        };
+        assert_eq!(indexed_calls(&image, 15), Some([20, 21].into()));
+        image.relocs.insert(24);
+        assert_eq!(indexed_calls(&image, 15), None);
+        image.relocs.clear();
+        image.code.pop();
+        assert_eq!(indexed_calls(&image, 15), None);
+    }
 
     #[test]
     fn conditional_callback_keeps_the_default_lea() {

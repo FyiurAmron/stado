@@ -11,6 +11,22 @@ static int (*gettime)(clockid_t, struct timespec *);
 static struct timespec start;
 static int reload, mouse;
 static SDL_WindowID window_id;
+static SDL_AtomicInt audible;
+
+bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *data, int len)
+{
+    typeof(&SDL_PutAudioStreamData) put = dlsym(RTLD_NEXT, "SDL_PutAudioStreamData");
+    if (!SDL_GetAtomicInt(&audible)) {
+        const Uint8 *samples = data;
+        for (int i = 0; i < len; ++i)
+            if (samples[i]) {
+                if (!SDL_SetAtomicInt(&audible, 1))
+                    puts("SDL3: nonzero samples");
+                break;
+            }
+    }
+    return put(stream, data, len);
+}
 
 __attribute__((constructor)) static void init_clock(void)
 {
@@ -196,7 +212,7 @@ static int SDLCALL play(void *unused)
 {
     (void)unused;
     key(36, getenv("CIV_GRAPHICS"));
-    key(10, "1"); /* no sound */
+    key(10, getenv("CIV_SOUND"));
     key(10, mouse ? "1" : "2");
     await_screen(STARS, "the opening animation");
     if (reload) {

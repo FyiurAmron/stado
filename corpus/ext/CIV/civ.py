@@ -29,6 +29,7 @@ SAVE_SHA256 = {
 DRIVERS = {
     "MISC.EXE": 0xd3028214,
     "NSOUND.CVL": 0x9318cc55,
+    "ISOUND.CVL": 0x2a7618bc,
     "MGRAPHIC.EXE": 0x636f5f27,
     "EGRAPHIC.EXE": 0xcfdbd350,
     "TGRAPHIC.EXE": 0xee1cf4b0,
@@ -297,14 +298,17 @@ def compare(stado, directory, image, truncated, expanded, edges, end):
 
 
 GRAPHICS = {"vga": 1, "mcga": 2, "ega": 3}
+SOUND = {"none": (1, "NSOUND.CVL"), "speaker": (2, "ISOUND.CVL")}
 
 
-def stage(home, directory, image, graphics):
+def stage(home, directory, image, graphics, sound):
     work = Path(home) / "GAME"
     work.mkdir()
     (work / "CIV.EXE").write_bytes(image)
     for name in SILENT:
         (work / name).write_bytes(driver(directory / name))
+    module = SOUND[sound][1]
+    (work / module).write_bytes(driver(directory / module))
     for name in DATA:
         shutil.copyfile(directory / name, work / name)
     if graphics == "ega":
@@ -313,9 +317,9 @@ def stage(home, directory, image, graphics):
     return work
 
 
-def play(dosbox, directory, image, graphics, saved=None):
+def play(dosbox, directory, image, graphics, sound, saved=None):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
-        work = stage(tmp, directory, image, graphics)
+        work = stage(tmp, directory, image, graphics, sound)
         slot = int(saved is not None)
         if saved is not None:
             for ext, data in saved.items():
@@ -323,7 +327,8 @@ def play(dosbox, directory, image, graphics, saved=None):
         source = Path(__file__).with_suffix(".s").resolve()
         tools = dict(os.environ, TMPDIR=tmp)
         subprocess.run(["as", "--32", "--defsym", f"reload={slot}", "--defsym",
-                        f"graphics={GRAPHICS[graphics]}", source, "-o", "keys.o"],
+                        f"graphics={GRAPHICS[graphics]}", "--defsym", f"sound={SOUND[sound][0]}",
+                        source, "-o", "keys.o"],
                        cwd=tmp, env=tools, check=True)
         subprocess.run(["ld", "-m", "elf_i386", "--oformat", "binary", "-Ttext", "0x100",
                         "keys.o", "-o", work / "KEYS.COM"], cwd=tmp, env=tools, check=True)
@@ -362,18 +367,18 @@ def check_save(saved, label):
     print(f"{label}: Romans, Warlord, turn {turn}, {-year} BC, saved slot 0", flush=True)
 
 
-def reference(directory, image, expanded, graphics):
+def reference(directory, image, expanded, graphics, sound):
     dosbox = find_dosbox()
-    saved = play(dosbox, directory, image, graphics)
+    saved = play(dosbox, directory, image, graphics, sound)
     check_save(saved, "DOSBox-X")
     for name, exe in (("original", image), ("expanded", expanded)):
-        if play(dosbox, directory, exe, graphics, saved) != saved:
+        if play(dosbox, directory, exe, graphics, sound, saved) != saved:
             raise ValueError(f"{name}: save changed after reload")
         print(f"DOSBox-X ({name}): reloaded and saved slot 1, SVE and MAP identical", flush=True)
     return saved
 
 
-def native(runner, directory, image, expected, mouse, graphics):
+def native(runner, directory, image, expected, mouse, graphics, sound):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         home = Path(tmp)
         helper = home / "input.so"
@@ -382,7 +387,8 @@ def native(runner, directory, image, expected, mouse, graphics):
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-shared", "-fPIC",
                         Path(__file__).with_suffix(".c").resolve(), "-o", helper,
                         *shlex.split(flags), "-ldl"], check=True, env=env)
-        env.update(CIV_GRAPHICS=str(GRAPHICS[graphics]),
+        choice, _ = SOUND[sound]
+        env.update(CIV_GRAPHICS=str(GRAPHICS[graphics]), CIV_SOUND=str(choice),
                    LD_PRELOAD=str(helper), STADO_SDL_WINDOW="1", STADO_FILTER="nearest",
                    STADO_SCALE="2", STADO_ASPECT="square", STADO_FULLSCREEN="off", STADO_MOUSE_GRAB="off",
                    SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
@@ -390,11 +396,11 @@ def native(runner, directory, image, expected, mouse, graphics):
         env.pop("CIV_MOUSE", None)
         if mouse:
             env["CIV_MOUSE"] = "1"
-        label = f"Linux SDL3 {graphics} " + ("mouse and keyboard" if mouse else "keyboard only")
+        label = f"Linux SDL3 {graphics} {sound} " + ("mouse and keyboard" if mouse else "keyboard only")
         for slot in (0, 1):
             root = home / str(slot)
             root.mkdir()
-            work = stage(root, directory, image, graphics)
+            work = stage(root, directory, image, graphics, sound)
             if slot:
                 env["CIV_RELOAD"] = "1"
                 for ext, data in saved.items():
@@ -412,6 +418,8 @@ def native(runner, directory, image, expected, mouse, graphics):
             if proc.returncode != 3 or proc.stderr or b"SDL3: 320x200 map" not in proc.stdout:
                 raise ValueError(f"{label} slot {slot}: exit {proc.returncode}, "
                                  f"output {proc.stdout[-200:]!r}, errors {proc.stderr[:500]!r}")
+            if not slot and (b"SDL3: nonzero samples" in proc.stdout) != (sound != "none"):
+                raise ValueError(f"{label}: unexpected audio activity or silence")
             result = {ext: (work / f"CIVIL{slot}.{ext}").read_bytes() for ext in SAVE_SHA256}
             if not slot:
                 check_save(result, label)
@@ -431,6 +439,7 @@ def main():
     parser.add_argument("--reference", action="store_true", help="save and reload under DOSBox-X")
     parser.add_argument("--native", type=Path, help="exercise a Linux SDL3 runner")
     parser.add_argument("--graphics", choices=GRAPHICS, default="vga")
+    parser.add_argument("--sound", choices=SOUND, default="none")
     parser.add_argument("--check-files", action="store_true", help="check the EXE and silent VGA drivers")
     args = parser.parse_args()
     if args.check_files and (args.native or args.reference or args.stado):
@@ -440,10 +449,17 @@ def main():
         version = check_exe(image)
         if version == V1:
             SAVE_SHA256["SVE"] = "71843b1eff652bf8fb759a648217872ceea19f9f3860dce0f07c3a7239d2079e"
+        if args.sound != "none":
+            # DOSBox-X sets bit 4 at SVE offset 35492 with audio enabled.
+            SAVE_SHA256["SVE"] = ("d17ad38dafa54c790f31d95e9123d89de9a6564459f05525ea3929f9323291ef"
+                                  if version == V1 else
+                                  "bcfb8fec904a8334c9a5fea5dbcdd55fa9eb73f598391842e44d87392a3ff45d")
         if args.graphics == "ega":
             SAVE_SHA256["MAP"] = "7894d5707ac529bc17b7d04ae85e4e75b6fe17c28f7388ed8a3bf07eb86ff177"
             if version == V1:
-                SAVE_SHA256["SVE"] = "7434f909ab308c62904a9e0a19358c426f69e016189cc5f105face283c1178ed"
+                SAVE_SHA256["SVE"] = ("7434f909ab308c62904a9e0a19358c426f69e016189cc5f105face283c1178ed"
+                                      if args.sound == "none" else
+                                      "2fefbc61934bd9134b8862b1b0bc3dadf58f4686a701c89203cbc61470e8eeaf")
         if args.check_files:
             for name in SILENT:
                 driver(args.directory / name)
@@ -456,10 +472,10 @@ def main():
             SCRATCH.mkdir(parents=True, exist_ok=True)
         if args.stado:
             compare(args.stado.resolve(), args.directory, image, truncated, expanded, edges, end)
-        saved = reference(args.directory, image, expanded, args.graphics) if args.reference else None
+        saved = reference(args.directory, image, expanded, args.graphics, args.sound) if args.reference else None
         if args.native:
             for mouse in (False, True):
-                native(args.native.resolve(), args.directory, image, saved, mouse, args.graphics)
+                native(args.native.resolve(), args.directory, image, saved, mouse, args.graphics, args.sound)
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

@@ -53,7 +53,7 @@ position: .word events
 
 events:
     key 36, 0x0130+graphics*0x101
-    key 10, 0x0231            # 1: no sound
+    key 10, 0x0130+sound*0x101
     key 10, 0x0332            # 2: keyboard only
 .if reload
     key 28, 0x266c            # L: load

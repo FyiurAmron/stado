@@ -19,6 +19,10 @@ to change the default VGA selection. For EGA, add `EGRAPHIC.EXE` and
 `SPRITES.PIC` to `bin/` before building. EGA has a distinct MAP checksum
 and, on 475.01, a distinct SVE checksum.
 
+Add `ISOUND.CVL` before building for PC speaker sound (choice 2). Test with
+`--sound speaker`. The Linux fixture checks for nonzero SDL samples during
+the new game. Enabling sound sets bit 4 at SVE offset 35492 in DOSBox-X.
+
 Pass a 475.01 installation directory as the first argument to test that
 revision. Build its own runner with `tools/build.sh --backend sdl3` and the
 three `--driver` arguments listed below. Use the same installation for
