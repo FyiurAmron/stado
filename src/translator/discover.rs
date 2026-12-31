@@ -501,6 +501,11 @@ fn walk_from(
     let mut visited = BTreeSet::new();
     let mut segments = BTreeSet::new();
     let mut chains = BTreeMap::new();
+    let crt = if !link {
+        crate::msc::dgroup(image)
+    } else {
+        None
+    };
     loop {
         while let Some(addr @ (seg, ip)) = pending.pop() {
             if !visited.insert(addr) {
@@ -543,6 +548,24 @@ fn walk_from(
             if let Some(table) = table {
                 crate::drivers::decode(table, i, seg)?;
             }
+            if let Some(ds) = crt.filter(|_| seg == image.cs) {
+                if let Some(offsets) = crate::msc::crt::startup(
+                    &image.code,
+                    &image.relocs,
+                    &decoder,
+                    image.code.get(ds..).unwrap_or_default(),
+                    seg,
+                    i,
+                    &mut plan.guarded,
+                ) {
+                    for off in offsets {
+                        let dest = linear((seg, off));
+                        plan.indirect.entry(at).or_default().insert(dest);
+                        plan.roots.insert(dest);
+                        pending.push((seg, off));
+                    }
+                }
+            }
             if i.ops
                 .iter()
                 .any(|op| matches!(op, Op::Mem { seg: Reg::CS, .. }))
@@ -559,12 +582,14 @@ fn walk_from(
             let next = (seg, ip.wrapping_add(i.bytes.len() as u16));
             // Overlay discovery uses local offsets. Far edges leaving this
             // frame become resident roots in the enclosing fixed point.
-            let target = direct(i, next).and_then(|target| match frame {
-                Some(frame) if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp) => {
-                    (target.0 == frame).then_some((0, target.1))
-                }
-                _ => Some(target),
-            });
+            let target = direct(i, next)
+                .filter(|_| plan.guarded.get(&at) != Some(&false))
+                .and_then(|target| match frame {
+                    Some(frame) if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp) => {
+                        (target.0 == frame).then_some((0, target.1))
+                    }
+                    _ => Some(target),
+                });
             if let Some(target) = target {
                 if let Some((vector, handler)) = vectors::installs(&decoder, image, i, seg, target)
                 {

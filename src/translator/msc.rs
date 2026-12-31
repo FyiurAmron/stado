@@ -9,6 +9,8 @@ fn word(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
 }
 
+pub(crate) mod crt;
+
 // MOV DI,DGROUP; MOV SI,[2]; SUB SI,DI; ...; CLI; MOV SS,DI.
 pub(crate) fn dgroup(image: &Image) -> Option<usize> {
     use Reg::*;
@@ -174,6 +176,39 @@ pub(crate) fn callbacks(
     let d = &image.code;
     for (&at, i) in code {
         match (i.opcode, i.ops.as_slice()) {
+            (Opcode::Jmp, _) if matches!(i.bytes[..], [0x2e, 0xff, 0xa7, _, _]) => {
+                let disp = word(d, at + 3).unwrap();
+                for &(cs, ip) in visited.iter().filter(|&&a| linear(a) == at) {
+                    let p = linear((cs, disp));
+                    let n = match &d[..at] {
+                        [.., 0x3d, n, 0, 0x77, _, 0xd1, 0xe0, 0x93]
+                            if ip.checked_add(5) == Some(disp) =>
+                        {
+                            usize::from(*n) + 1
+                        }
+                        _ if crt::selector(code, linear((cs, 0)), at)
+                            == Some(crt::Selector::Printf)
+                            && d.get(p + 16..p + 19) == Some(&[0x55, 0x8b, 0xec]) =>
+                        {
+                            8
+                        }
+                        _ => continue,
+                    };
+                    if p + 2 * n <= d.len()
+                        && image
+                            .relocs
+                            .range(p.saturating_sub(1)..p + 2 * n)
+                            .next()
+                            .is_none()
+                    {
+                        for k in 0..n {
+                            out.entry(at)
+                                .or_default()
+                                .insert((cs, word(d, p + 2 * k).unwrap()));
+                        }
+                    }
+                }
+            }
             (
                 Opcode::Lcall | Opcode::Ljmp,
                 [Op::Mem {
@@ -199,7 +234,8 @@ pub(crate) fn callbacks(
                         let Some(j) = code.get(&linear((seg, ip))) else {
                             continue;
                         };
-                        if j.opcode == Opcode::Lcall
+                        if (j.opcode == Opcode::Lcall
+                            || (j.opcode == Opcode::Call && d[..j.at].ends_with(&[0x0e])))
                             && j.targets.iter().any(|&target| {
                                 d.get(target..target + 8) == Some(&[0x8f, 6, a, b, 0x8f, 6, c, e])
                             })
@@ -430,6 +466,19 @@ mod tests {
             ip: 0,
             relocs: BTreeSet::from([0x51]),
         }
+    }
+
+    #[test]
+    fn optional_near_hook_uses_the_loaded_pointer() {
+        let mut img = image(&[0xb9, 0x40, 0, 0x8b, 0x0e, 4, 0, 0xe3, 2, 0xff, 0xd1, 0xc3]);
+        let plan = discover(&img).unwrap();
+        assert_eq!(plan.guarded.get(&7), Some(&true));
+        assert!(!plan.code.contains_key(&9));
+        img.code[0x84] = 0x40;
+        img.code[0x40] = 0xc3;
+        let plan = discover(&img).unwrap();
+        assert!(!plan.guarded.contains_key(&7));
+        assert!(plan.code.contains_key(&9));
     }
 
     #[test]

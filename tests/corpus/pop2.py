@@ -17,11 +17,11 @@ from harness import ROOT, SCRATCH, find_dosbox
 sys.path.insert(0, str(ROOT / "corpus/ext/POP2"))
 from stage import checked, executable, resources, stage
 
-# SETUP.EXE CRC32 and first unsupported instruction after EXEPACK expansion.
+# SETUP.EXE CRC32.
 SETUP = {
-    "IR": (0x07750100, "0a76:6ef1"),
-    "1.0": (0x2ad03ed9, "0000:4dc1"),
-    "1.1": (0xe315fc03, "0a8b:6e9b"),
+    "IR": 0x07750100,
+    "1.0": 0x2ad03ed9,
+    "1.1": 0xe315fc03,
 }
 SAVE_SHA256 = "8dd746a6cf4b3796bf20f07fc2d177041d63a8e3a2bfe16875ecf73379b20922"
 LOAD_ORDER = (17, 2, 3, 4, 12)
@@ -184,17 +184,16 @@ def translate(stado, directory, version, image, layout, native, mouse):
             sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version, mouse))
     setup = directory / "SETUP.EXE"
     if setup.is_file():
-        crc, address = SETUP[version.removesuffix("-alt")]
+        crc = SETUP[version.removesuffix("-alt")]
         data = checked(setup, crc)
         with TemporaryDirectory(dir=SCRATCH) as tmp:
             exe = Path(tmp) / "SETUP.EXE"
             exe.write_bytes(data)
             out = Path(tmp) / "gen"
             result = subprocess.run([stado, exe, out], capture_output=True, timeout=120)
-            expected = f"stado: invalid instruction at {address} "
-            if result.returncode != 1 or out.exists() or not result.stderr.startswith(expected.encode()):
+            if result.returncode or b"0 trap sites" not in result.stderr:
                 raise ValueError(f"unexpected SETUP.EXE result: {result.stderr[:500]!r}")
-        print(f"SETUP.EXE: unsupported at {address}")
+        print("SETUP.EXE: verified translation")
 
 
 def check_trace(trace, parts, reload):

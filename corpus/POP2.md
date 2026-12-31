@@ -49,7 +49,7 @@ With just the directory, the probe inspects the MZ, overlay descriptors,
 relocations and call sites. `--stado` checks the eight calls to the shared
 address, every gate destination, manifest closure and the rejection of truncated images,
 bad descriptors, gates, fixups and compressed headers before output.
-It also checks the translation diagnostic if the matching `SETUP.EXE` is present.
+It also checks translation if the matching `SETUP.EXE` is present.
 
 `--native` links the verified translation with the Linux SDL3 runtime and
 a [test fixture](../tests/corpus/pop2.c). It uses `-O0` unless `STADO_OPT`
@@ -150,5 +150,6 @@ including the second byte of an Alt command. The timer vector swap at
 
 ## Optional setup utility
 
-The silent test needs no `SETUP.EXE`. After EXEPACK expansion, discovery
-fails at `0a76:6ef1` (IR), `0000:4dc1` (1.0) or `0a8b:6e9b` (1.1).
+The silent test needs no `SETUP.EXE`. The 1.0 and 1.1 utilities translate
+after EXEPACK expansion. The 1.1 Linux runner opens the hardware menu
+with the supplied `SETUP.CFG` and exits on Escape, Y. IR is unverified.

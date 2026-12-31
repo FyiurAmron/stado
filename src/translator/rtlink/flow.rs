@@ -3,6 +3,7 @@
 //! choosing the section. Just like ordinary discovery, iterate until pointers
 //! in newly reached code stop introducing additional functions.
 use super::*;
+use crate::msc::crt::{branch, mem, probe, selector, Selector};
 use crate::{Code, Insn};
 use Op::{Imm, Reg as R};
 
@@ -18,39 +19,6 @@ pub(super) fn entry(d: &[u8], p: usize) -> bool {
 
 fn get(d: &[u8], at: usize) -> Option<u16> {
     d.get(at..at + 2).map(|p| word(p, 0))
-}
-
-// Probe the CRT before its indirect edges have been discovered. A candidate
-// must decode completely within the resident image, with 16-bit operands.
-fn probe<const N: usize>(decoder: &Decoder, data: &[u8], mut at: usize) -> Option<[Insn; N]> {
-    let mut run = Vec::with_capacity(N);
-    for _ in 0..N {
-        let i = decoder.decode(data, at)?;
-        if i.prefixes != Default::default() {
-            return None;
-        }
-        at += i.bytes.len();
-        run.push(i);
-    }
-    run.try_into().ok()
-}
-
-fn mem(seg: Reg, base: Reg, disp: i64, width: u8) -> Op {
-    Op::Mem {
-        seg,
-        base,
-        index: Reg::Absent,
-        disp,
-        width,
-    }
-}
-
-fn branch(i: &Insn, op: Opcode) -> Option<usize> {
-    let [Imm(delta)] = i.ops[..] else { return None };
-    if i.opcode != op {
-        return None;
-    }
-    (i.at + i.bytes.len()).checked_add_signed(delta as isize)
 }
 
 // Follow the DOS version check to the allocation calculation. The segment
@@ -88,94 +56,6 @@ fn group(m: &Manager, image: &Image, decoder: &Decoder) -> Option<usize> {
         && size.opcode == Sub
         && size.ops == [R(SI), R(DI)])
     .then_some(linear((segment as u16, 0)))
-}
-
-// The two exit functions set different cleanup modes and converge on a
-// common routine. Only accept that target if it terminates via DOS 4Ch.
-fn exit_pair(decoder: &Decoder, body: &[u8], second: usize) -> Option<()> {
-    use Opcode::*;
-    use Reg::*;
-    let path = |at, cleanup| {
-        let [save, frame, mode, jump] = probe(decoder, body, at)?;
-        let selects_mode = if cleanup {
-            mode.opcode == Mov && mode.ops == [R(CX), Imm(1)]
-        } else {
-            mode.opcode == Xor && mode.ops == [R(CX), R(CX)]
-        };
-        if save.opcode != Push
-            || save.ops != [R(BP)]
-            || frame.opcode != Mov
-            || frame.ops != [R(BP), R(SP)]
-            || !selects_mode
-        {
-            return None;
-        }
-        Some((jump.at + jump.bytes.len(), branch(&jump, Jmp)?))
-    };
-    let (end, common) = path(0, false)?;
-    let (after, other) = path(second, true)?;
-    if end != second || other != common || common < after {
-        return None;
-    }
-    for (n, pair) in body.get(common..)?.windows(2).enumerate() {
-        if pair != [0xcd, 0x21] || n < 9 {
-            continue;
-        }
-        let at = common + n;
-        let Some([test, skip, status, service]) = probe(decoder, body, at - 9) else {
-            continue;
-        };
-        if test.opcode == Or
-            && test.ops == [R(AH), R(AH)]
-            && branch(&skip, Jne) == Some(at + 2)
-            && status.opcode == Mov
-            && status.ops == [R(AX), mem(SS, BP, 6, 2)]
-            && service.opcode == Mov
-            && service.ops == [R(AH), Imm(0x4c)]
-            && service.at + service.bytes.len() == at
-        {
-            return Some(());
-        }
-    }
-    None
-}
-
-#[derive(PartialEq, Eq)]
-enum Selector {
-    Driver,
-    Printf,
-}
-
-// Recognize the selector feeding the CS-relative word table. The driver
-// zero-extends AL; the printf state machine sign-extends a shifted byte.
-fn selector(code: &Code, start: usize, at: usize) -> Option<Selector> {
-    use Opcode::*;
-    use Reg::*;
-    let has = |back, opcode, ops: &[Op]| {
-        at.checked_sub(back)
-            .filter(|&p| p >= start)
-            .and_then(|p| code.get(&p))
-            .is_some_and(|i| i.opcode == opcode && i.ops == ops && i.prefixes == Default::default())
-    };
-    if !has(2, Shl, &[R(BX), Imm(1)]) {
-        return None;
-    }
-    if has(6, Mov, &[R(BX), R(AX)]) && has(4, Sub, &[R(BH), R(BH)]) {
-        return Some(Selector::Driver);
-    }
-    if at - start < 13 {
-        return None;
-    }
-    let [Op::Mem { disp, .. }, _] = code.get(&(at - 8))?.ops[..] else {
-        return None;
-    };
-    (code.get(&(at - 13))?.opcode == Xlatb
-        && has(12, Inc, &[R(CL)])
-        && has(10, Shr, &[R(AL), R(CL)])
-        && has(8, Mov, &[mem(SS, BP, disp, 1), R(AL)])
-        && has(5, Cbw, &[])
-        && has(4, Mov, &[R(BX), R(AX)]))
-    .then_some(Selector::Printf)
 }
 
 // Check the callback search and registration in the discovered graph.
@@ -305,59 +185,6 @@ impl<'a> Flow<'a> {
         }
     }
 
-    // Microsoft C's optional debugger hooks are guarded by a null pointer
-    // or a signature in DGROUP. Check the same branch at runtime.
-    fn unused_hook(&self, i: &Insn) -> bool {
-        if self.dgroup.is_empty() {
-            return false;
-        }
-        let d = &self.image.code[..self.m.resident];
-        let at = i.at;
-        match (&d[..at], i.bytes.as_slice(), &d[at + i.bytes.len()..]) {
-            ([.., 0x8b, 0x0e, l, h], [0xe3, 2], [0xff, 0xd1, ..]) => {
-                get(self.dgroup, usize::from(u16::from_le_bytes([*l, *h]))) == Some(0)
-            }
-            ([.., 0x81, 0x3e, l, h, 0xd6, 0xd6], [0x75, 4], [0xff, 0x16, _, _, ..])
-            | (
-                [.., 0x81, 0x3e, l, h, 0xd6, 0xd6],
-                [0x75, 7],
-                [0x58, 0x50, 0x36, 0xff, 0x16, _, _, ..],
-            ) => get(self.dgroup, usize::from(u16::from_le_bytes([*l, *h])))
-                .is_some_and(|n| n != 0xd6d6),
-            _ => false,
-        }
-    }
-
-    // Startup failure terminates via a near function pointer with PUSH CS.
-    // The following relocated word is the saved data segment, not code.
-    fn exit(&self, site: Site, i: &Insn) -> Option<[u16; 2]> {
-        let [0xff, 0x16, l, h] = i.bytes[..] else {
-            return None;
-        };
-        let cs = site.addr.0;
-        let at = i.at;
-        let d = &self.image.code[..self.m.resident];
-        if site.section.is_some()
-            || cs != self.m.entry.0
-            || !d[..at].ends_with(&[0xb8, 0xff, 0, 0x50, 0x0e])
-            || !self.image.relocs.contains(&(at + 4))
-        {
-            return None;
-        }
-        let initial = get(self.dgroup, usize::from(u16::from_le_bytes([l, h])))?;
-        let store = d[at.saturating_sub(64)..at]
-            .windows(7)
-            .find(|w| w.starts_with(&[0x36, 0xc7, 6, l, h]))?;
-        let updated = word(store, 5);
-        let body = d.get(linear((cs, updated))..linear((cs, updated)) + 128)?;
-        exit_pair(
-            self.decoder,
-            body,
-            usize::from(initial.checked_sub(updated)?),
-        )?;
-        Some([initial, updated])
-    }
-
     pub(super) fn inspect(
         &mut self,
         site: Site,
@@ -453,14 +280,19 @@ impl<'a> Flow<'a> {
                 root(u16::from_le_bytes([*l, *h]));
             }
         }
-        if site.section.is_none()
-            && cs == self.m.entry.0
-            && i.opcode.conditional()
-            && self.unused_hook(i)
-        {
-            i.fallthrough = false;
-            plan.guarded.insert(key, true);
-        }
+        let exits = if site.section.is_none() && cs == self.m.entry.0 {
+            crate::msc::crt::startup(
+                &self.image.code[..self.m.resident],
+                &self.image.relocs,
+                self.decoder,
+                self.dgroup,
+                cs,
+                i,
+                &mut plan.guarded,
+            )
+        } else {
+            None
+        };
         if i.bytes == [0xe3, 2] && d[key + 2..].starts_with(&[0xff, 0xe1]) {
             if let [.., 0x8b, 0x0e, l, h] = before {
                 let slot = u16::from_le_bytes([*l, *h]);
@@ -476,7 +308,7 @@ impl<'a> Flow<'a> {
         {
             return Ok(());
         }
-        if let Some(dests) = self.exit(site, i) {
+        if let Some(dests) = exits {
             i.fallthrough = false;
             for off in dests {
                 root(off);
