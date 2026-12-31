@@ -13,6 +13,7 @@ usage() {
     echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
     echo "  STADO_JOBS sets the number of parallel C compilations (default: available CPUs, up to 8)." >&2
     echo "  STADO_PROFILE selects the translator's Cargo profile (default: release; use dev for debugging)." >&2
+    echo "  Generated C uses local ccache when installed. Set CCACHE_DISABLE=1 to bypass it." >&2
     echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
@@ -116,11 +117,18 @@ cargo run --offline --locked --profile "${STADO_PROFILE:-release}" --manifest-pa
 compile_image() {
     local dir=$1
     shift
-    if [[ $jobs == 1 ]]; then
+    local compiler=("$cc")
+    if [[ ${CCACHE_DISABLE:-0} != 1 ]] && command -v ccache >/dev/null; then
+        # Objects contain guest bytes. Keep them local, and give ccache one
+        # translation unit per invocation even for serial builds.
+        local -x CCACHE_DIR="$here/build/ccache" CCACHE_TEMPDIR="$work"
+        local -x CCACHE_REMOTE_STORAGE="" CCACHE_COMPILERCHECK=content
+        compiler=(ccache "$cc")
+    elif [[ $jobs == 1 ]]; then
         "$cc" "${flags[@]}" "$@" -c "$dir"/*.c
-    else
-        printf '%s\0' "$dir"/*.c | xargs -0 -n 1 -P "$jobs" -- "$cc" "${flags[@]}" "$@" -c
+        return
     fi
+    printf '%s\0' "$dir"/*.c | xargs -0 -n 1 -P "$jobs" -- "${compiler[@]}" "${flags[@]}" "$@" -c
 }
 
 (

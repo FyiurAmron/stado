@@ -92,6 +92,8 @@ level (default `-O3`). Generated C files compile in parallel (up to 8 jobs
 by default, limited by available CPUs). Set `STADO_JOBS=1` for serial
 compilation or choose another positive job count. The translator uses Cargo's
 release profile by default. Set `STADO_PROFILE=dev` for debugging.
+If installed, `ccache` stores generated objects locally in `build/ccache/`.
+Set `CCACHE_DISABLE=1` to bypass it.
 
 ## Translation
 

@@ -36,14 +36,16 @@ def main():
         build = [ROOT / "tools/build.sh", "--join", inputs / "b.exe", "--join",
                  inputs / "C.EXE", inputs / "A.EXE"]
         runner = work / "runner"
-        for jobs, profile in (("1", "dev"), ("2", "release")):
+        for jobs, profile in (("1", "dev"), ("2", "release"), ("1", "release")):
             env = dict(os.environ, STADO_JOBS=jobs, STADO_PROFILE=profile)
+            if profile == "dev":
+                env["CCACHE_DISABLE"] = "1"
             subprocess.run([*build, runner], env=env, check=True)
             subprocess.run([runner], cwd=work, timeout=5, check=True)
             if profile == "dev":
                 baseline = runner.read_bytes()
             elif runner.read_bytes() != baseline:
-                raise ValueError("translator profile changed the native runner")
+                raise ValueError("build settings changed the native runner")
         for jobs in ("0", "-1", "many"):
             result = subprocess.run([*build, runner], env=dict(os.environ, STADO_JOBS=jobs),
                                     capture_output=True)
