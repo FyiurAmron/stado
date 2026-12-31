@@ -13,6 +13,12 @@ work=$(mktemp -d "$here/build/tmp/platform.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
 tools/build_runtime.sh "$target" "$backend" "$work"
+if [[ ${CCACHE_DISABLE:-0} != 1 ]] && command -v ccache >/dev/null; then
+    CCACHE_DISABLE=1 tools/build_runtime.sh "$target" "$backend" "$work/uncached"
+    for lib in "$work"/libstado-*.a; do
+        cmp "$lib" "$work/uncached/${lib##*/}"
+    done
+fi
 fixtures=(files vga mouse)
 launcher=(timeout 10)
 if [[ $target == windows ]]; then

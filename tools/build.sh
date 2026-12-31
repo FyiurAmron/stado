@@ -13,7 +13,7 @@ usage() {
     echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
     echo "  STADO_JOBS sets the number of parallel C compilations (default: available CPUs, up to 8)." >&2
     echo "  STADO_PROFILE selects the translator's Cargo profile (default: release; use dev for debugging)." >&2
-    echo "  Generated C uses local ccache when installed. Set CCACHE_DISABLE=1 to bypass it." >&2
+    echo "  C compilation uses local ccache when installed. Set CCACHE_DISABLE=1 to bypass it." >&2
     echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
@@ -112,27 +112,9 @@ C
 cargo run --offline --locked --profile "${STADO_PROFILE:-release}" --manifest-path "$here/Cargo.toml" \
     --bin stado -- "${options[@]}" "$exe" "$work/gen"
 
-# Each image has its own object directory. Wait for all chunks before
-# expanding the object globs so link order is independent of completion order.
-compile_image() {
-    local dir=$1
-    shift
-    local compiler=("$cc")
-    if [[ ${CCACHE_DISABLE:-0} != 1 ]] && command -v ccache >/dev/null; then
-        # Objects contain guest bytes. Keep them local, and give ccache one
-        # translation unit per invocation even for serial builds.
-        local -x CCACHE_DIR="$here/build/ccache" CCACHE_TEMPDIR="$work"
-        local -x CCACHE_REMOTE_STORAGE="" CCACHE_COMPILERCHECK=content
-        compiler=(ccache "$cc")
-    elif [[ $jobs == 1 ]]; then
-        "$cc" "${flags[@]}" "$@" -c "$dir"/*.c
-        return
-    fi
-    printf '%s\0' "$dir"/*.c | xargs -0 -n 1 -P "$jobs" -- "${compiler[@]}" "${flags[@]}" "$@" -c
-}
-
 (
     cd "$work"
+    setup_compiler
     limit="$(ulimit -Sv)"
     if [[ $limit == unlimited || $limit -gt 1048576 ]]; then
         ulimit -Sv 1048576
@@ -158,18 +140,19 @@ compile_image() {
     fi
     build_runtime
     if [[ -f gen/blocks_le.c ]]; then
-        "$cc" "${flags[@]}" -c "$runtime/le.c"
+        compile_sources "$runtime/le.c"
     fi
     for ((i=1; i<=${#joined[@]}; ++i)); do
         mkdir "obj_$i"
         (
             cd "obj_$i"
             dir="../gen/joined_$i"
-            compile_image "$dir" -include "$dir/symbols.h"
+            flags+=(-include "$dir/symbols.h")
+            compile_sources "$dir"/*.c
         )
         extra+=("obj_$i"/*.o)
     done
-    compile_image gen
+    compile_sources gen/*.c
     "$cc" -o "$runner" blocks*.o image.o "${extra[@]}" -Wl,--whole-archive \
         libstado-common.a "libstado-$backend.a" -Wl,--no-whole-archive "${libs[@]}"
 )

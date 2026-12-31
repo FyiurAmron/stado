@@ -49,17 +49,33 @@ if [[ $backend != mini ]]; then
     fi
 fi
 
+setup_compiler() {
+    compiler=("$cc")
+    if [[ ${CCACHE_DISABLE:-0} != 1 ]] && command -v ccache >/dev/null; then
+        # Objects can contain guest bytes. Keep them local.
+        export CCACHE_DIR="$here/build/ccache" CCACHE_TEMPDIR="$work"
+        export CCACHE_REMOTE_STORAGE="" CCACHE_COMPILERCHECK=content
+        compiler=(ccache "$cc")
+    fi
+}
+
+# Give ccache one translation unit at a time. Expand the object globs only
+# after all workers finish so archive and link order stay deterministic.
+compile_sources() {
+    printf '%s\0' "$@" | xargs -0 -n 1 -P "${jobs:-1}" -- "${compiler[@]}" "${flags[@]}" -c
+}
+
 build_runtime() {
-    "$cc" "${flags[@]}" -c "$runtime/common/"*.c "$runtime/platform/$target/"*.c
+    compile_sources "$runtime/common/"*.c "$runtime/platform/$target/"*.c
     "$ar" rcs libstado-common.a ./*.o
-    "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$implementation" -o backend.o
+    "${compiler[@]}" "${flags[@]}" "${backend_flags[@]}" -c "$implementation" -o backend.o
     local objects=(backend.o)
     if [[ $backend != mini ]]; then
-        "$cc" "${flags[@]}" "${backend_flags[@]}" -c "$runtime/midi/$target.c" -o midi.o
+        "${compiler[@]}" "${flags[@]}" "${backend_flags[@]}" -c "$runtime/midi/$target.c" -o midi.o
         objects+=(midi.o)
     fi
     if [[ $backend == sdl3 ]]; then
-        "$cc" "${flags[@]}" -c "$runtime/backend/sdl3/nuked/opl3.c" -o opl3.o
+        "${compiler[@]}" "${flags[@]}" -c "$runtime/backend/sdl3/nuked/opl3.c" -o opl3.o
         objects+=(opl3.o)
     fi
     "$ar" rcs "libstado-$backend.a" "${objects[@]}"
