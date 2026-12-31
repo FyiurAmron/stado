@@ -184,3 +184,91 @@ pub(crate) fn source(out: &mut String, drivers: &[Driver]) {
     }
     out.push_str("};\n#include \"driver_table.h\"\n");
 }
+
+// A near callback slot can be assigned either an immediate offset or a
+// register just loaded with LEA. Only combine stores to the same CS word
+// in this module. Segment fixups cannot be near offsets.
+pub(crate) fn resolve(
+    image: &Image,
+    code: &crate::Code,
+    visited: &BTreeSet<discover::Address>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut targets = crate::indirect::resolve(image, code, visited);
+    for (&site, call) in code {
+        let [slot @ Op::Mem {
+            seg: Reg::CS,
+            base: Reg::Absent,
+            index: Reg::Absent,
+            width: 2,
+            ..
+        }] = call.ops.as_slice()
+        else {
+            continue;
+        };
+        if call.opcode != Opcode::Call {
+            continue;
+        }
+        for (&at, store) in code {
+            let [dst, src] = store.ops.as_slice() else {
+                continue;
+            };
+            if store.opcode != Opcode::Mov || dst != slot {
+                continue;
+            }
+            let (start, offset) = match src {
+                Op::Imm(n) => (at, *n),
+                Op::Reg(_) => {
+                    let Some((&p, lea)) = code.range(..at).next_back() else {
+                        continue;
+                    };
+                    let [reg, Op::Mem {
+                        base: Reg::Absent,
+                        index: Reg::Absent,
+                        disp,
+                        ..
+                    }] = lea.ops.as_slice()
+                    else {
+                        continue;
+                    };
+                    if lea.opcode != Opcode::Lea || p + lea.bytes.len() != at || reg != src {
+                        continue;
+                    }
+                    (p, *disp)
+                }
+                _ => continue,
+            };
+            let offset = offset as u16 as usize;
+            if offset < image.code.len()
+                && image
+                    .relocs
+                    .range(start.saturating_sub(1)..at + store.bytes.len())
+                    .next()
+                    .is_none()
+            {
+                targets.entry(site).or_default().insert(offset);
+            }
+        }
+    }
+    targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_callbacks_follow_assignments_to_the_called_slot() {
+        let image = Image {
+            code: vec![
+                0x8d, 0x0e, 29, 0, 0x2e, 0x89, 0x0e, 32, 0, 0x2e, 0xc7, 6, 32, 0, 30, 0, 0x2e,
+                0xc7, 6, 34, 0, 31, 0, 0x2e, 0xff, 0x16, 32, 0, 0xc3, 0xc3, 0xc3, 0xc3, 0, 0, 0, 0,
+            ],
+            cs: 0,
+            ip: 0,
+            relocs: BTreeSet::new(),
+        };
+        let plan = discover::driver(&image, [(0, 0)].into()).unwrap();
+        assert_eq!(plan.indirect[&23], [29, 30].into());
+        assert!(!plan.code.contains_key(&31));
+    }
+}

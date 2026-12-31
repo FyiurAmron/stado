@@ -391,7 +391,7 @@ pub(crate) fn overlay(image: &Image, frame: u16, roots: &BTreeSet<u16>) -> Resul
 }
 
 pub(crate) fn driver(image: &Image, entries: BTreeSet<Address>) -> Result<Plan, String> {
-    let (plan, error) = walk_from(image, false, None, crate::indirect::resolve, entries)?;
+    let (plan, error) = walk_from(image, false, None, crate::drivers::resolve, entries)?;
     if !plan.mouse.is_empty() {
         return Err("mouse callback in a relocatable driver".into());
     }
