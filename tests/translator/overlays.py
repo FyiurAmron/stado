@@ -128,13 +128,13 @@ def retrace():
             + bytes.fromhex("fb 29c6 81ee007d 81fee00f 7606 b00e b44c cd21 b000 b44c cd21"))
 
 
-def driver(marker=0, patch=0x30, initial=0x88, finish=b"\xcb"):
+def driver(marker=0, patch=0x30, initial=0x88, finish=b"\xcb", fixes=()):
     body = bytearray(0x40)
     body[0] = marker
     struct.pack_into("<7H", body, 0x28, 0, 0, 0, 0, 2, 0x40, 0x40)
     body += bytes.fromhex("2e803e010000 750a 2ec606010001 b80000 cb")
     body += bytes([0xb0, patch]) + bytes.fromhex("2ea25900") + bytes([0x26, initial, 0x05]) + finish
-    return mz(body, [0x28, 0x2a, 0x4f])
+    return mz(body, [0x28, 0x2a, 0x4f, *fixes])
 
 
 def main():
@@ -211,6 +211,10 @@ def main():
             module.write_bytes(driver(initial=initial))
             subprocess.run(build, check=True)
             run(0)
+        # A relocated self-call must push the live segment and return twice.
+        module.write_bytes(driver(finish=bytes.fromhex("9a61000000 cb cb"), fixes=(0x5e,)))
+        subprocess.run(build, check=True)
+        run(0)
         # A fixed host time step makes a wall-clock-only port implementation
         # assign the same cost to both loops, regardless of host load.
         clock = work / "clock.so"

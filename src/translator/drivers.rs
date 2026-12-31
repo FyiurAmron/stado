@@ -52,7 +52,11 @@ pub(crate) fn attach(
         let mut part = discover::driver(&image, entries)?;
         saved_ip(&mut part);
         for i in part.code.values() {
-            if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp) && i.ops.len() == 2 {
+            if matches!(i.opcode, Opcode::Lcall | Opcode::Ljmp)
+                && i.ops.len() == 2
+                && !(matches!(i.bytes.as_slice(), [0x9a | 0xea, _, _, 0, 0])
+                    && image.relocs.contains(&(i.at + 3)))
+            {
                 return Err("unsupported immediate far transfer in driver".into());
             }
         }
@@ -127,6 +131,19 @@ pub(crate) fn seams(image: &Image, plan: &mut Plan) -> Result<(), String> {
                     reloc::patch(image, i)?;
                     let body = crate::operand::write(&i.ops[0], "GetMemW(CS, ip-2)").unwrap();
                     plan.seams.insert(at, body);
+                } else if let [op @ (0x9a | 0xea), lo, hi, 0, 0] = i.bytes.as_slice() {
+                    // A direct edge is valid only for a relocation to this
+                    // module's own code segment. DOS supplies the factor.
+                    reloc::patch(image, i)?;
+                    let push = if *op == 0x9a {
+                        "PushWord(sregs[CS]); PushWord(ip);"
+                    } else {
+                        ""
+                    };
+                    let offset = u16::from_le_bytes([*lo, *hi]);
+                    plan.seams.insert(at,format!(
+                        "if (GetMemW(CS, ip-2) != sregs[CS]) tpc_trap(\"invalid driver code segment\", {at}); {push} ip = {offset};"
+                    ));
                 } else {
                     return Err(format!("unsupported driver relocation at {fixup:#x}"));
                 }
