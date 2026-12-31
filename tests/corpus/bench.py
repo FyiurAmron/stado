@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build core runners or compare two sets on the same host."""
+"""Build, profile or compare Linux mini runners on the same host."""
 
 import argparse
 import os
 from pathlib import Path
 from statistics import median
 import subprocess
+from tempfile import mkdtemp
 
 from check import ROOT, SCRATCH, compare, load_case, run
 
@@ -31,6 +32,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("build").add_argument("directory", type=Path)
+    profile = commands.add_parser("profile", help="profile the load case with Valgrind Callgrind")
+    profile.add_argument("directory", type=Path, help="directory produced by build")
     diff = commands.add_parser("compare")
     diff.add_argument("before", type=Path)
     diff.add_argument("after", type=Path)
@@ -40,6 +43,8 @@ def main():
     if not targets:
         parser.error("no core targets")
     failed = []
+    if args.action == "profile":
+        profiles = Path(mkdtemp(prefix="callgrind.", dir=SCRATCH)).resolve()
     for target in targets:
         name = target.parent.name
         directory = Path(os.getenv(f"{name.upper()}_DIR", target.parent / "bin")).resolve()
@@ -49,6 +54,15 @@ def main():
         if args.action == "build":
             command = [ROOT / "tools/build.sh", compiler, args.directory / name]
             subprocess.run(command, check=True)
+            continue
+        if args.action == "profile":
+            runner = args.directory.resolve() / name
+            case = load_case()
+            expected, _ = run(runner, compiler, case, False)
+            report = profiles / name
+            output, _ = run(runner, compiler, case, False, callgrind=report)
+            compare(expected, output)
+            print(f"{name}: callgrind_annotate {report}", flush=True)
             continue
         old, new = benchmark(compiler, args.before.resolve() / name,
                              args.after.resolve() / name)

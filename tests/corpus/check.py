@@ -81,7 +81,7 @@ end.
         yield name, ["/M", "/GD", main], sources, outputs
 
 
-def run(runner, compiler, case, stock, wine=False):
+def run(runner, compiler, case, stock, wine=False, *, callgrind=None):
     name, args, sources, outputs = case
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp) / "work"
@@ -101,11 +101,14 @@ def run(runner, compiler, case, stock, wine=False):
         else:
             env = {"TZ": "UTC", "LC_ALL": "C", "TPC_DIR": str(work), "TMPDIR": tmp}
             cmd = command(runner, env, wine)
+            if callgrind is not None:
+                cmd = ["valgrind", "--quiet", "--tool=callgrind", "--collect-jumps=yes",
+                       f"--callgrind-out-file={callgrind}", *cmd]
             if wine:
                 env["TPC_DIR"] = "Z:" + str(work).replace("/", "\\")
             start = perf_counter()
             proc = subprocess.run([*cmd, *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=15)
+                                   capture_output=True, timeout=120 if callgrind else 15)
             ms = 1000 * (perf_counter() - start)
             code, log = proc.returncode, proc.stdout
             if proc.stderr:
