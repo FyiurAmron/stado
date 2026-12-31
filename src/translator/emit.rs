@@ -78,6 +78,39 @@ pub(crate) fn jump(out: &mut String, starts: &BTreeSet<usize>, dest: usize) {
     }
 }
 
+// These operations cannot fault or call a device that observes CS:IP.
+// In particular even an ordinary memory read can trap on a VGA bank.
+fn register_op(i: &Insn) -> bool {
+    use Opcode::*;
+    i.opcode == Lea
+        || (matches!(
+            i.opcode,
+            Mov | Xchg
+                | Nop
+                | Cbw
+                | Cwd
+                | Add
+                | Adc
+                | Sub
+                | Sbb
+                | Inc
+                | Dec
+                | Neg
+                | Not
+                | Cmp
+                | Test
+                | And
+                | Or
+                | Xor
+                | Shl
+                | Shr
+                | Sar
+                | Sal
+                | Ror
+                | Rol
+        ) && i.ops.iter().all(|op| matches!(op, Op::Reg(_) | Op::Imm(_))))
+}
+
 fn emit_block(
     out: &mut String,
     image: &Image,
@@ -100,12 +133,16 @@ fn emit_block(
     let call = last.opcode.is_call() || overlay;
     let conditional = last.fallthrough && !call && !last.targets.is_empty();
     let interrupt = last.opcode.is_interrupt() && !overlay;
+    let mut pending = 0;
     for i in block {
         let code = match plan.seams.get(&i.at) {
             Some(body) => body.clone(),
             None => match lower::lower_image(&reloc::patch(image, i)?, plan.x87) {
                 Some(body) => body,
                 None => {
+                    if pending != 0 {
+                        writeln!(out, "    ip += {pending};").unwrap();
+                    }
                     writeln!(
                         out,
                         "    tpc_trap(\"unsupported instruction\", 0x{:x}u);\n}}",
@@ -116,7 +153,14 @@ fn emit_block(
                 }
             },
         };
-        writeln!(out, "    ip += {};", i.bytes.len()).unwrap();
+        pending += i.bytes.len();
+        if i.at != last.at && !plan.seams.contains_key(&i.at) && register_op(i) {
+            // Keep individual instruction lengths visible to the source audit.
+            writeln!(out, "    /* +{} */", i.bytes.len()).unwrap();
+        } else {
+            writeln!(out, "    ip += {pending};").unwrap();
+            pending = 0;
+        }
         if conditional && i.at == last.at {
             out.push_str("    uint16_t fallthrough_ip = ip;\n");
         }
@@ -413,6 +457,18 @@ mod tests {
             emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
+    }
+
+    #[test]
+    fn register_runs_flush_before_memory_seams_and_block_exits() {
+        // MOV AX,1; INC AX; MOV BX,[SI]; NOP; NOP; RET
+        let (image, mut plan) = fixture(&[0xb8, 1, 0, 0x40, 0x8b, 0x1c, 0x90, 0x90, 0xc3]);
+        plan.seams.insert(7, "observe(ip);".into());
+        let c = render(&image, &plan);
+        assert!(c.contains("ip += 6;"));
+        assert!(c.contains("ip += 2;\n    { observe(ip); }"));
+        assert!(c.contains("ip += 1;\n    { { ip = PopWord();"));
+        assert_eq!(c.matches("ip +=").count(), 3);
     }
 
     #[test]

@@ -495,6 +495,25 @@ def pascal_exit(image, site, rows, ends):
     return exits
 
 
+def instruction_steps(body):
+    """Recover individual lengths and verify every deferred IP advance."""
+    marker = r"^    (?:ip \+= (\d+);|/\* \+(\d+) \*/)"
+    marks = list(re.finditer(marker, body, re.M))
+    pending = 0
+    for index, mark in enumerate(marks):
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(body)
+        code = body[mark.end():end]
+        if mark[2]:
+            length = int(mark[2])
+            pending += length
+            require(not re.search(r"\bip\b", code), "IP used before advance")
+        else:
+            length = int(mark[1]) - pending
+            pending = 0
+        yield length, code
+    require(not pending, "missing IP advance")
+
+
 def closure(rows, blocks, dispatch, entry, functions, image):
     starts = set(blocks)
     require(entry in starts, f"missing entry {entry:x}")
@@ -514,16 +533,16 @@ def closure(rows, blocks, dispatch, entry, functions, image):
     missing_returns = []
     dynamic = 0
     for at, body in blocks.items():
-        steps = re.findall(r"^    ip \+= (\d+);(.*?)(?=^    ip \+= |\Z)", body, re.S | re.M)
+        steps = list(instruction_steps(body))
         require(steps, f"empty block {at:x}")
         site = at
         for index, (length, code) in enumerate(steps):
             require(site in rows and site not in ends, f"unlisted or repeated site {site:x}")
             mnemonic, kind, targets = rows[site]
             require(kind != "trap", f"unsupported instruction {site:x}")
-            end = site + int(length)
+            end = site + length
             ends[site] = end
-            require(1 <= int(length) <= 15 and end <= len(image),
+            require(1 <= length <= 15 and end <= len(image),
                     f"invalid instruction size {site:x}")
             raw = image[site:end]
             check_seam(image, site, raw, mnemonic, kind, code, starts)
@@ -631,6 +650,10 @@ int main(int argc, char **argv) {
 
 
 def graph_controls():
+    grouped = "    /* +3 */\n    { wregs[AX] = 1; }\n    ip += 5;"
+    require([n for n, _ in instruction_steps(grouped)] == [3, 2], "grouped IP lengths")
+    rejected(lambda: list(instruction_steps(grouped.replace("1;", "ip;"))), "IP used")
+    rejected(lambda: list(instruction_steps(grouped.split("ip +=")[0])), "missing IP")
     image = bytes.fromhex("cd21 ffd0 c3 ebfd")
     rows = manifest("at\tmnemonic\tkind\ttargets\n0\tint\tseam\t\n2\tcall\tnative\t5\n"
                     "4\tret\tnative\t\n5\tjmp\tnative\t4\n", len(image))
