@@ -128,9 +128,28 @@ static inline uint8_t GetMemB(unsigned seg, uint16_t off)
     return GetMemAbsB(cpu_address(sregs[seg], off));
 }
 
-static inline uint16_t GetMemW(unsigned seg, uint16_t off)
+static __attribute__((noinline)) uint16_t read_upper_word(uint32_t addr)
 {
-    return GetMemAbsW(cpu_address(sregs[seg], off));
+    return GetMemAbsW(addr);
+}
+
+/* The VGA fallback is large. Share the accessors across a translation
+   unit instead of duplicating both paths at every memory operand. */
+#ifdef STADO_VGA
+#define WORD_ACCESS static __attribute__((noinline))
+#else
+#define WORD_ACCESS static inline
+#endif
+
+WORD_ACCESS uint16_t GetMemW(unsigned seg, uint16_t off)
+{
+    uint32_t addr = cpu_address(sregs[seg], off);
+    if (__builtin_expect(addr >= 0x9ffffu, 0))
+        return read_upper_word(addr);
+    /* x86-64 is little endian; memcpy permits unaligned guest words. */
+    uint16_t value;
+    __builtin_memcpy(&value, mem + addr, sizeof value);
+    return value;
 }
 
 static inline void SetMemB(unsigned seg, uint16_t off, uint8_t value)
@@ -143,39 +162,35 @@ static inline void SetMemB(unsigned seg, uint16_t off, uint8_t value)
 #endif
 }
 
-static inline void SetMemW(unsigned seg, uint16_t off, uint16_t value)
+static __attribute__((noinline)) void write_upper_word(uint32_t addr, uint16_t value)
 {
-    uint32_t addr = cpu_address(sregs[seg], off);
     SetMemAbsW(addr, value);
     if (addr - 0xb8000u < 80 * 25 * 2 && !(addr & 1))
         video_write((addr - 0xb8000u) / 2, value);
 }
 
+WORD_ACCESS void SetMemW(unsigned seg, uint16_t off, uint16_t value)
+{
+    uint32_t addr = cpu_address(sregs[seg], off);
+    /* A word at 9ffffh already touches the VGA window. Higher addresses
+       can also reach the text display or wrap across the 20-bit bus. */
+    if (__builtin_expect(addr >= 0x9ffffu, 0))
+        write_upper_word(addr, value);
+    else
+        __builtin_memcpy(mem + addr, &value, sizeof value);
+}
+
+#undef WORD_ACCESS
+
 static inline void PushWord(uint16_t value)
 {
     wregs[SP] -= 2;
-#ifdef STADO_VGA
-    /* A word at 9ffffh already touches the VGA window. Higher addresses
-       can also reach the text display or wrap across the 20-bit bus. */
-    uint32_t addr = cpu_address(sregs[SS], wregs[SP]);
-    if (__builtin_expect(addr < 0x9ffffu, 1)) {
-        mem[addr] = value;
-        mem[addr + 1] = value >> 8;
-        return;
-    }
-#endif
     SetMemW(SS, wregs[SP], value);
 }
 
 static inline uint16_t PopWord(void)
 {
-#ifdef STADO_VGA
-    uint32_t addr = cpu_address(sregs[SS], wregs[SP]);
-    uint16_t value = __builtin_expect(addr < 0x9ffffu, 1)
-        ? mem[addr] | (mem[addr + 1] << 8) : GetMemAbsW(addr);
-#else
     uint16_t value = GetMemW(SS, wregs[SP]);
-#endif
     wregs[SP] += 2;
     return value;
 }

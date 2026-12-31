@@ -37,6 +37,13 @@ static void cpu(void)
     sregs[DS] = 0xffff;
     SetMemW(DS, 15, 0x3210);
     assert(mem[0xfffff] == 0x10 && mem[0] == 0x32 && GetMemAbsW(0xfffff) == 0x3210);
+    assert(GetMemW(DS, 15) == 0x3210);
+    sregs[DS] = 0x9fff;
+    for (unsigned off = 13; off <= 16; ++off) {
+        SetMemW(DS, off, 0xa581);
+        assert(mem[0x9fff0 + off] == 0x81 && mem[0x9fff1 + off] == 0xa5);
+        assert(GetMemW(DS, off) == 0xa581);
+    }
     sregs[SS] = 0x6000;
     wregs[SP] = 1;
     PushWord(wregs[SP]);

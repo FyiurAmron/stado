@@ -646,6 +646,7 @@ def dispatch_controls(directory, owners, entry):
 #undef main
 #include "blocks_dispatch.c"
 void dos_init(int argc, char **argv) {}
+void video_write(unsigned cell, uint16_t value) { exit(77); }
 void unexpected(unsigned at) { exit(77); }
 int main(int argc, char **argv) {
     sregs[CS] = strtoul(argv[1], NULL, 16);
