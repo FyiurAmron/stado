@@ -520,10 +520,20 @@ def closure(rows, blocks, dispatch, entry, functions, image):
     require({"tpc_run", "tpc_dispatch", "tpc_trap"} <= functions, "missing runtime symbols")
     linked = {int(f[2:], 16) for f in functions if re.fullmatch("b_[0-9a-f]+", f)}
     require(starts == linked, "linked block set differs from generated definitions")
-    pairs = re.findall(r"\[0x([0-9a-f]+)\]\s*=\s*b_([0-9a-f]+)", dispatch)
-    require(len(pairs) == len(starts) and
-            {(int(a, 16), int(b, 16)) for a, b in pairs} == {(a, a) for a in starts},
-            "dispatch table differs from generated definitions")
+    if "static const uint16_t slots[]" in dispatch:
+        ordered = sorted(starts)
+        slots = "".join(f"    [0x{at:x}] = {i},\n" for i, at in enumerate(ordered, 1))
+        pointers = "".join(f"    b_{at:x},\n" for at in ordered)
+        require(len(starts) <= 65535 and
+                ("static const uint16_t slots[] = {\n" + slots +
+                 "};\nstatic void (*const blocks[])(void) = {\n    0,\n" + pointers + "};") in dispatch
+                and "at >= sizeof slots / sizeof slots[0] || !slots[at]" in dispatch
+                and "return blocks[slots[at]]();" in dispatch, "incorrect compact dispatch table")
+    else:
+        pairs = re.findall(r"\[0x([0-9a-f]+)\]\s*=\s*b_([0-9a-f]+)", dispatch)
+        require(len(pairs) == len(starts) and
+                {(int(a, 16), int(b, 16)) for a, b in pairs} == {(a, a) for a in starts},
+                "dispatch table differs from generated definitions")
     require(re.search(rf"void tpc_run\(void\)\s*\{{[^}}]*return b_{entry:x}\(\);", dispatch),
             "wrong initial transfer")
     require(dispatch.count("tpc_trap(") == 1 and

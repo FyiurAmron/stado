@@ -298,10 +298,30 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     for at in starts {
         writeln!(out, "extern void b_{at:x}(void);").unwrap();
     }
-    out.push_str("\nstatic void (*const blocks[])(void) = {\n");
-    for at in starts {
-        writeln!(out, "    [0x{at:x}] = b_{at:x},").unwrap();
-    }
+    // Pay for a second dependent load only if it cuts table space by at
+    // least two thirds: 2 bytes per address plus 8 per nonempty slot.
+    // Slot zero is reserved for unknown destinations.
+    let compact = starts.len() <= u16::MAX as usize
+        && starts
+            .last()
+            .is_some_and(|at| at + 1 >= 12 * (starts.len() + 1));
+    let (table, subscript) = if compact {
+        out.push_str("\nstatic const uint16_t slots[] = {\n");
+        for (n, at) in starts.iter().enumerate() {
+            writeln!(out, "    [0x{at:x}] = {},", n + 1).unwrap();
+        }
+        out.push_str("};\nstatic void (*const blocks[])(void) = {\n    0,\n");
+        for at in starts {
+            writeln!(out, "    b_{at:x},").unwrap();
+        }
+        ("slots", "slots[at]")
+    } else {
+        out.push_str("\nstatic void (*const blocks[])(void) = {\n");
+        for at in starts {
+            writeln!(out, "    [0x{at:x}] = b_{at:x},").unwrap();
+        }
+        ("blocks", "at")
+    };
     let destination = if link.is_some() {
         "link_destination()"
     } else {
@@ -314,24 +334,31 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     .unwrap();
     // VGA images also accept far calls to the native VBE window function.
     let vesa = if vga { " && !vesa_call()" } else { "" };
-    out.push_str(&if chains_vectors(plan) || vga {
-        "    while (at >= sizeof blocks / sizeof blocks[0] || !blocks[at]) {
-        if (!dos_vector()VESA)
+    let invalid = format!("at >= sizeof {table} / sizeof {table}[0] || !{table}[at]");
+    if chains_vectors(plan) || vga {
+        writeln!(
+            out,
+            "    while ({invalid}) {{
+        if (!dos_vector(){vesa})
             tpc_trap(\"unknown indirect destination\", at);
-        at = DESTINATION;
-    }
-"
-        .replace("VESA", vesa)
-        .replace("DESTINATION", destination)
+        at = {destination};
+    }}"
+        )
+        .unwrap();
     } else {
-        "    if (at >= sizeof blocks / sizeof blocks[0] || !blocks[at])
-        tpc_trap(\"unknown indirect destination\", at);
-"
-        .to_owned()
-    });
+        writeln!(
+            out,
+            "    if ({invalid})\n        tpc_trap(\"unknown indirect destination\", at);"
+        )
+        .unwrap();
+    }
+    writeln!(
+        out,
+        "    __attribute__((musttail)) return blocks[{subscript}]();"
+    )
+    .unwrap();
     out.push_str(
-        "    __attribute__((musttail)) return blocks[at]();
-}
+        "}
 
 void tpc_run(void)
 {
@@ -565,6 +592,16 @@ mod tests {
         assert!(edges.contains("return b_4();"));
         assert_eq!(c.matches("return tpc_dispatch();").count(), 2);
         assert!(!c.contains("memcmp"));
+    }
+
+    #[test]
+    fn sparse_dispatch_reserves_zero_and_checks_before_indexing() {
+        let plan = Plan::default();
+        let table = dispatch(&BTreeSet::from([0, 0x8000]), 0, &plan, false, None);
+        assert!(table.contains("[0x0] = 1,\n    [0x8000] = 2,"));
+        assert!(table.contains("    0,\n    b_0,\n    b_8000,"));
+        assert!(table.contains("at >= sizeof slots / sizeof slots[0] || !slots[at]"));
+        assert!(table.contains("return blocks[slots[at]]();"));
     }
 
     #[test]
