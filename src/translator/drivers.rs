@@ -320,6 +320,20 @@ pub(crate) fn resolve(
 ) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut targets = crate::indirect::resolve(image, code, visited);
     for (&site, call) in code {
+        // CMP AX,max; JBE over the default jump; double AX and copy to DI.
+        if let [0x2e, 0xff, 0xa5, l, h] = call.bytes.as_slice() {
+            if let [.., 0x3d, a, b, 0x76, 3, 0xe9, _, _, 0x03, 0xc0, 0x8b, 0x5e, _, 0x8b, 0xf8] =
+                &image.code[..site]
+            {
+                let count = usize::from(u16::from_le_bytes([*a, *b])) + 1;
+                let base = usize::from(u16::from_le_bytes([*l, *h]));
+                if code.contains_key(&(site - 15)) && code.contains_key(&(site - 7)) {
+                    if let Some(entries) = near_table(image, base, count) {
+                        targets.entry(site).or_default().extend(entries);
+                    }
+                }
+            }
+        }
         // AND BX,2*(2^n-1); JMP CS:[BX+table] selects aligned words.
         if let [0x2e, 0xff, 0xa7, l, h] = call.bytes.as_slice() {
             if let [.., 0x83, 0xe3, mask @ 0..=126] = &image.code[..site] {
@@ -410,6 +424,22 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_switch_preserves_default_and_di_targets() {
+        let image = Image {
+            code: vec![
+                0x3d, 1, 0, 0x76, 3, 0xe9, 16, 0, 0x03, 0xc0, 0x8b, 0x5e, 4, 0x8b, 0xf8, 0x2e,
+                0xff, 0xa5, 20, 0, 25, 0, 26, 0, 0xc3, 0xc3, 0xc3,
+            ],
+            cs: 0,
+            ip: 0,
+            relocs: BTreeSet::new(),
+        };
+        let plan = discover::driver(&image, [(0, 0)].into()).unwrap();
+        assert_eq!(plan.indirect[&15], [25, 26].into());
+        assert!(plan.code.contains_key(&24));
+    }
 
     #[test]
     fn masked_jump_reads_only_selected_words() {

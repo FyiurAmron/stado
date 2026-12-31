@@ -31,6 +31,7 @@ DRIVERS = {
     "NSOUND.CVL": 0x9318cc55,
     "ISOUND.CVL": 0x2a7618bc,
     "ASOUND.CVL": 0xc903b4dd,
+    "RSOUND.CVL": 0x5be5c1c9,
     "MGRAPHIC.EXE": 0x636f5f27,
     "EGRAPHIC.EXE": 0xcfdbd350,
     "TGRAPHIC.EXE": 0xee1cf4b0,
@@ -299,7 +300,8 @@ def compare(stado, directory, image, truncated, expanded, edges, end):
 
 
 GRAPHICS = {"vga": 1, "mcga": 2, "ega": 3}
-SOUND = {"none": (1, "NSOUND.CVL"), "speaker": (2, "ISOUND.CVL"), "adlib": (4, "ASOUND.CVL")}
+SOUND = {"none": (1, "NSOUND.CVL"), "speaker": (2, "ISOUND.CVL"),
+         "adlib": (4, "ASOUND.CVL"), "mt32": (5, "RSOUND.CVL")}
 
 
 def stage(home, directory, image, graphics, sound):
@@ -385,9 +387,14 @@ def native(runner, directory, image, expected, mouse, graphics, sound):
         helper = home / "input.so"
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "sdl3"], text=True)
         env = dict(os.environ, TMPDIR=tmp, HOME=tmp, TZ="UTC", LC_ALL="C")
+        env.pop("STADO_MIDI", None)
+        extra = []
+        if sound == "mt32":
+            extra.append(Path(__file__).with_name("midi.c").resolve())
+            env.update(STADO_MIDI="0:0", STADO_MT32="1")
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-shared", "-fPIC",
                         Path(__file__).with_suffix(".c").resolve(), "-o", helper,
-                        *shlex.split(flags), "-ldl"], check=True, env=env)
+                        *extra, *shlex.split(flags), "-ldl"], check=True, env=env)
         choice, _ = SOUND[sound]
         env.update(CIV_GRAPHICS=str(GRAPHICS[graphics]), CIV_SOUND=str(choice),
                    LD_PRELOAD=str(helper), STADO_SDL_WINDOW="1", STADO_FILTER="nearest",
@@ -419,7 +426,11 @@ def native(runner, directory, image, expected, mouse, graphics, sound):
             if proc.returncode != 3 or proc.stderr or b"SDL3: 320x200 map" not in proc.stdout:
                 raise ValueError(f"{label} slot {slot}: exit {proc.returncode}, "
                                  f"output {proc.stdout[-200:]!r}, errors {proc.stderr[:500]!r}")
-            if not slot and (b"SDL3: nonzero samples" in proc.stdout) != (sound != "none"):
+            if not slot and sound == "mt32":
+                for event in (b"MIDI: note on", b"MIDI: timbre upload"):
+                    if event not in proc.stdout:
+                        raise ValueError(f"{label}: missing {event!r}")
+            elif not slot and (b"SDL3: nonzero samples" in proc.stdout) != (sound != "none"):
                 raise ValueError(f"{label}: unexpected audio activity or silence")
             result = {ext: (work / f"CIVIL{slot}.{ext}").read_bytes() for ext in SAVE_SHA256}
             if not slot:

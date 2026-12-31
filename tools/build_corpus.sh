@@ -95,10 +95,7 @@ for item in "${items[@]}"; do
         base=${base%.*}
         options=(--target "$target" --backend "${backend:-$default}")
         if [[ $name == CIV ]]; then
-            options+=(--driver "$dir/MISC.EXE" --driver "$dir/MGRAPHIC.EXE" --driver "$dir/NSOUND.CVL")
-            if [[ -f $dir/EGRAPHIC.EXE ]]; then options+=(--driver "$dir/EGRAPHIC.EXE"); fi
-            if [[ -f $dir/ISOUND.CVL ]]; then options+=(--driver "$dir/ISOUND.CVL"); fi
-            if [[ -f $dir/ASOUND.CVL ]]; then options+=(--driver "$dir/ASOUND.CVL"); fi
+            for driver in "${drivers[@]}"; do options+=(--driver "$driver"); done
             if [[ $target == windows ]]; then base=CIV-native; fi
         fi
         # PIZZA replaces itself with GAME.
