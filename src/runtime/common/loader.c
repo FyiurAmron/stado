@@ -21,7 +21,8 @@ static const struct dos_image *current = dos_images;
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[6], ip;
 uint16_t high_words[8], flags_high;
-int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
+int CF, AF, ZF, SF, TF, IF, DF, OF;
+uint8_t parity_byte = 1; /* PF initially clear */
 
 _Noreturn void tpc_trap(const char *reason, uint32_t site)
 {
@@ -242,7 +243,8 @@ int main(int argc, char **argv)
         memset(mem + ENV_SEG * 16, 0, (DOS_TOP - ENV_SEG) * 16);
         memset(wregs, 0, sizeof wregs);
         memset(high_words, 0, sizeof high_words);
-        CF = PF = AF = ZF = SF = TF = DF = OF = 0;
+        CF = AF = ZF = SF = TF = DF = OF = 0;
+        parity_byte = 1;
         irq_image = 0;
         dta_seg = TPC_PSP;
         dta_off = 0x80;

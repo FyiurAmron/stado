@@ -8,20 +8,13 @@
 #define SetSFW(v) (SF = ((v) & 0x8000) != 0)
 #define SetZFB(v) (ZF = (uint8_t)(v) == 0)
 #define SetZFW(v) (ZF = (uint16_t)(v) == 0)
-#define SetPF(v) (PF = arith_even((uint8_t)(v)))
-
-/* Parity counts only the low byte, even for word operations. */
-static inline unsigned arith_even(uint8_t byte)
-{
-    unsigned folded = (byte ^ (byte >> 4)) & 15u;
-    return (0x9669u >> folded) & 1u;
-}
+#define SetPF(v) (parity_byte = (uint8_t)(v))
 
 static inline void arith_szp(unsigned value, unsigned sign)
 {
     SF = (value & sign) != 0;
     ZF = value == 0;
-    PF = arith_even((uint8_t)value);
+    SetPF(value);
 }
 
 /* Preserve the original operands for the signed and half-carry tests.
@@ -32,7 +25,7 @@ static inline unsigned arith_add(unsigned a, unsigned b, unsigned carry, unsigne
     unsigned result = sum & (2 * sign - 1);
     CF = sum >= 2 * sign;
     OF = (~(a ^ b) & (a ^ result) & sign) != 0;
-    AF = ((a ^ b ^ result) & 16) != 0;
+    AF = (a ^ b ^ result) & 16;
     arith_szp(result, sign);
     return result;
 }
@@ -42,7 +35,7 @@ static inline unsigned arith_sub(unsigned a, unsigned b, unsigned borrow, unsign
     unsigned result = (a - b - borrow) & (2 * sign - 1);
     CF = a < b + borrow;
     OF = ((a ^ b) & (a ^ result) & sign) != 0;
-    AF = ((a ^ b ^ result) & 16) != 0;
+    AF = (a ^ b ^ result) & 16;
     arith_szp(result, sign);
     return result;
 }

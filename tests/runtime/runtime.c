@@ -14,7 +14,8 @@
 uint8_t mem[1 << 20];
 uint16_t wregs[8], sregs[6], ip;
 uint16_t high_words[8], flags_high;
-int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
+int CF, AF, ZF, SF, TF, IF, DF, OF;
+uint8_t parity_byte = 1;
 
 static void cpu(void)
 {
@@ -136,6 +137,13 @@ static void arithmetic(void)
         IMUL_2;
         int p = (int16_t)src * mult;
         assert(dest == (uint16_t)p && !!CF == (p != (int16_t)p) && !!OF == !!CF);
+    }
+    for (unsigned byte = 0; byte < 256; ++byte) {
+        SetPF(0x100 | byte);
+        assert(PF == !(__builtin_popcount(byte) & 1));
+        set_status_byte(byte);
+        assert(PF == !!(byte & 4));
+        assert((CompressFlags() & 0xd5) == (byte & 0xd5));
     }
     /* Decimal adjustments are unavailable in long mode. */
     ExpandFlags(0);

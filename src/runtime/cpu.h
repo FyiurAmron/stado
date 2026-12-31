@@ -29,7 +29,8 @@ extern int irq_image; /* set by images whose blocks call service_irq */
 int service_irq(void);
 int wait_irq(void);
 extern uint8_t mem[1u << 20];
-extern int CF, PF, AF, ZF, SF, TF, IF, DF, OF;
+extern int CF, AF, ZF, SF, TF, IF, DF, OF;
+extern uint8_t parity_byte;
 extern uint16_t dta_seg, dta_off;
 
 void tpc_run(void);
@@ -201,6 +202,10 @@ static inline void i_leave(void)
     wregs[BP] = PopWord();
 }
 
+/* PF is rarely read. Retain the low result byte until a branch or flags
+   export actually needs its parity. */
+#define PF (!__builtin_parity(parity_byte))
+
 /* Some emitted operations store a bit mask in a flag. Normalize on export. */
 static inline uint16_t CompressFlags(void)
 {
@@ -215,7 +220,7 @@ static inline uint16_t CompressFlags(void)
 static inline void set_status_byte(uint8_t flags)
 {
     CF = flags & 1;
-    PF = (flags >> 2) & 1;
+    parity_byte = !(flags & 4);
     AF = (flags >> 4) & 1;
     ZF = (flags >> 6) & 1;
     SF = flags >> 7;
