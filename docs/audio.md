@@ -27,6 +27,9 @@ Programs can also play samples by moving the speaker cone, with bit 1 of port
 over guest time and catches up on late timer ticks. A BEL character printed to
 the window beeps for half a second.
 
+Port `42h` also reads timer 2. A latch command on `43h` holds the
+count across the low and high byte reads used for FM detection.
+
 AdLib uses [Nuked OPL3 1.8](https://github.com/nukeykt/Nuked-OPL3/tree/267ec689abd2792469698a85bec1ebb4d57254ce)
 in OPL2 compatibility mode. The runtime handles timer status and waveform
 selection. Nuked buffers register writes and resamples to the mixer rate.

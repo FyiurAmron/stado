@@ -204,6 +204,7 @@ uint8_t port_in(uint16_t port)
             latched = 0;
         return pit_read_high ? count : count >> 8;
     }
+    case 0x42: return speaker_counter();
     case 0x61: return speaker_read();
     default: tpc_trap("unsupported input port", (sregs[CS] - TPC_LOAD) * 16u + ip);
     }

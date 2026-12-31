@@ -14,6 +14,37 @@ enum {
 
 static uint8_t port, access = 3, mode = 3, second;
 static uint16_t divisor;
+static uint64_t origin;
+static uint16_t latch;
+static int latched, read_high;
+
+static uint16_t counter(void)
+{
+    if (!(port & 1))
+        return divisor;
+    uint64_t ns = clock_ns() - origin;
+    uint64_t ticks = ns / 1000000000 * 1193182 + ns % 1000000000 * 1193182 / 1000000000;
+    unsigned period = divisor ? divisor : 65536;
+    unsigned phase = ticks % period;
+    if (mode == 3 || mode == 7) {
+        unsigned half = (period + 1) / 2;
+        if (phase >= half)
+            return (period & ~1u) - 2 * (phase - half);
+        return period - 2 * phase + ((period & 1) && phase);
+    }
+    return mode == 2 || mode == 6 ? period - phase : period - ticks;
+}
+
+uint8_t speaker_counter(void)
+{
+    uint16_t n = latched ? latch : counter();
+    int high = access == 2 || read_high;
+    if (access == 3)
+        read_high ^= 1;
+    if (!read_high)
+        latched = 0;
+    return high ? n >> 8 : n;
+}
 static struct {
     int active, high;
     uint64_t start, now, edge, rise, stopped; /* ns; rise is zero if unset */
@@ -123,6 +154,8 @@ uint8_t speaker_read(void) { return port; }
 void speaker_write(uint8_t value)
 {
     int was = tone(), old = port;
+    if ((value & 1) && !(old & 1))
+        origin = clock_ns();
     port = value;
     if (!video_terminal || !((old ^ value) & 3))
         return;
@@ -138,8 +171,14 @@ void speaker_write(uint8_t value)
 void speaker_control(uint8_t value)
 {
     int was = tone();
-    if (!(value & 0x30)) /* latch */
+    if (!(value & 0x30)) {
+        if (!latched) {
+            latch = counter();
+            latched = 1;
+        }
         return;
+    }
+    read_high = latched = 0;
     access = value >> 4 & 3;
     mode = value >> 1 & 7;
     second = 0;
@@ -161,6 +200,8 @@ void speaker_count(uint8_t value)
         }
         divisor |= value << 8;
     }
+    if (mode)
+        origin = clock_ns();
     if (!video_terminal)
         return;
     if (tone())

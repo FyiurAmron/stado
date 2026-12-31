@@ -35,6 +35,13 @@ void tpc_run(void)
     assert(port_in(0x61) == 3);
     port_out(0x61, 0);
     assert(!port_in(0x61));
+    port_out(0x43, 0xb4);
+    port_out(0x42, 0x34);
+    port_out(0x42, 0x12);
+    port_out(0x43, 0x80);
+    port_out(0x61, 1);
+    assert(port_in(0x42) == 0x34 && port_in(0x42) == 0x12);
+    port_out(0x61, 0);
     /* Redirected output bypasses tone dispatch, so test the backend too. */
     backend_tone(0x0a98);
     backend_tone(0);

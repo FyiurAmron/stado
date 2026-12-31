@@ -19,6 +19,7 @@ uint64_t guest_ns(void);
 void speaker_advance(uint64_t ns);
 int speaker_active(void); /* playing samples */
 uint8_t speaker_read(void);
+uint8_t speaker_counter(void);
 void speaker_write(uint8_t value);    /* port 61h */
 void speaker_control(uint8_t value);  /* port 43h, counter 2 */
 void speaker_count(uint8_t value);    /* port 42h */
