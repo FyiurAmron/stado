@@ -137,10 +137,16 @@ fn emit_block(
     timed: bool,
 ) -> Result<(), String> {
     writeln!(out, "\nvoid b_{:x}(void)\n{{", block[0].at).unwrap();
-    if plan.irq {
+    if timed && plan.irq {
+        writeln!(
+            out,
+            "    if (timed_block({})) {{ __attribute__((musttail)) return tpc_dispatch(); }}",
+            block.len()
+        )
+        .unwrap();
+    } else if plan.irq {
         out.push_str("    if (IF && !--irq_budget && service_irq()) { __attribute__((musttail)) return tpc_dispatch(); }\n");
-    }
-    if timed {
+    } else if timed {
         writeln!(out, "    raster_step({});", block.len()).unwrap();
     }
     let last = block.last().unwrap();
@@ -492,6 +498,27 @@ mod tests {
             emit_block(&mut text, image, plan, &starts, &block, false).unwrap();
         }
         text
+    }
+
+    #[test]
+    fn timed_blocks_poll_only_when_the_image_uses_irqs() {
+        let (image, mut plan) = fixture(&[0x90, 0xc3]);
+        for irq in [false, true] {
+            plan.irq = irq;
+            let mut c = String::new();
+            emit_block(
+                &mut c,
+                &image,
+                &plan,
+                &BTreeSet::from([0]),
+                &blocks(&plan, 0)[0],
+                true,
+            )
+            .unwrap();
+            assert_eq!(c.contains("timed_block(2)"), irq);
+            assert_eq!(c.contains("raster_step(2)"), !irq);
+            assert!(!c.contains("irq_budget"));
+        }
     }
 
     #[test]

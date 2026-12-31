@@ -16,7 +16,7 @@ fi
 TZ=UTC0 "$tmp/test"
 "${CC:-cc}" "${flags[@]}" -iquote src/runtime tests/runtime/fpu.c src/runtime/common/fpu.c -lm -o "$tmp/fpu"
 "$tmp/fpu"
-"${CC:-cc}" "${flags[@]}" -iquote src/runtime -iquote src/runtime/platform/linux tests/runtime/vga.c \
+"${CC:-cc}" "${flags[@]}" -DSTADO_RASTER_CLOCK -iquote src/runtime -iquote src/runtime/platform/linux tests/runtime/vga.c \
     src/runtime/platform/linux/keyboard.c src/runtime/backend/console/linux.c \
     src/runtime/common/*.c -Wl,--wrap=backend_frame,--wrap=backend_mouse -o "$tmp/vga"
 (cd "$tmp" && ./vga)

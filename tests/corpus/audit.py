@@ -586,8 +586,11 @@ def closure(rows, blocks, dispatch, entry, functions, image):
         require(body.count("tpc_trap(") == int(trap is not None)
                 and (trap is None or body.rstrip().endswith(trap)),
                 f"unexpected or missing trap in b_{at:x}")
-        if body.lstrip().startswith("if (IF && !--irq_budget && service_irq()) { "
-                                    "__attribute__((musttail)) return tpc_dispatch(); }"):
+        if body.lstrip().startswith((
+                "if (IF && !--irq_budget && service_irq()) { "
+                "__attribute__((musttail)) return tpc_dispatch(); }",
+                f"if (timed_block({len(steps)})) {{ "
+                "__attribute__((musttail)) return tpc_dispatch(); }")):
             expected.insert(0, "tpc_dispatch")
         edges = re.findall(r"return (b_[0-9a-f]+|tpc_dispatch)\(\);", body)
         require(edges == expected and body.count("musttail") == len(edges),

@@ -529,6 +529,16 @@ static void corners(void)
 
 void tpc_run(void)
 {
+#ifdef STADO_RASTER_CLOCK
+    irq_budget = 2;
+    assert(IF && !timed_block(3) && irq_budget == 1);
+    set_if(0);
+    assert(!timed_block(3) && !raster_ns && irq_budget == 1);
+    raster_ns = 100;
+    assert(!timed_block(3) && raster_ns == 250 && irq_budget == 1);
+    set_if(1);
+    assert(!raster_ns && !timed_block(3) && irq_budget == 256);
+#endif
     vga_hooked_image = 1;
     sregs[SS] = 0x5000;
     wregs[SP] = 0x1000;

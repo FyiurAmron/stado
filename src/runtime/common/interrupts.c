@@ -118,6 +118,14 @@ int keyboard_hooked(void)
 }
 
 #ifdef STADO_RASTER_CLOCK
+int service_timed_block(unsigned instructions)
+{
+    if (IF)
+        return service_irq();
+    raster_step(instructions);
+    return 0;
+}
+
 /* Programs latch channel 0 at successive retraces to measure the frame.
    Keep the counter and raster on the same clock during that measurement. */
 static uint64_t pit_time(void)

@@ -215,6 +215,16 @@ static inline void raster_step(unsigned instructions)
     if (raster_ns)
         raster_ns += 50 * instructions;
 }
+
+/* Enabling interrupts stops the raster clock. Most blocks therefore
+   only decrement the IRQ budget. A masked block never spends it. */
+int service_timed_block(unsigned instructions);
+static inline int timed_block(unsigned instructions)
+{
+    if (__builtin_expect(!IF || !--irq_budget, 0))
+        return service_timed_block(instructions);
+    return 0;
+}
 #endif
 
 static inline void set_if(int enabled)

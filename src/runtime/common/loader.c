@@ -189,7 +189,7 @@ static void load(int argc, char **argv, const uint8_t *image, size_t size,
     wregs[DX] = TPC_PSP;
     wregs[CX] = 0x7309;
     wregs[BP] = 0x091c;
-    IF = 1;
+    set_if(1);
 
     unsigned entry = 16u * cs + start;
     unsigned stack = 16u * ss + (uint16_t)(sp - 2);
