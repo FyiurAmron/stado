@@ -28,10 +28,13 @@ static unsigned driver_destination(unsigned address)
 
 /* A corrupt slot must not redirect a call to another compiled block, even
    if that block is a valid destination for a different slot. */
-void driver_check(unsigned target, unsigned site)
+void driver_check(const unsigned *targets, unsigned count, unsigned site)
 {
-    if (driver_destination(sregs[CS] * 16u + ip) != target)
-        tpc_trap("unknown indirect destination in driver slot", site);
+    unsigned actual = driver_destination(sregs[CS] * 16u + ip);
+    for (unsigned j = 0; j < count; ++j)
+        if (targets[j] == actual)
+            return;
+    tpc_trap("unknown indirect destination in driver slot", site);
 }
 
 /* Compare the complete DOS file, including its fixup table, before loading

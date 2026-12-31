@@ -15,6 +15,6 @@ struct dos_driver {
 int driver_load(void);
 void driver_release(unsigned start, unsigned end);
 int driver_allocated(unsigned start, unsigned size);
-void driver_check(unsigned target, unsigned site);
+void driver_check(const unsigned *targets, unsigned count, unsigned site);
 
 #endif

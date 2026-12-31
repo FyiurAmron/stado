@@ -180,7 +180,7 @@ def main():
         exe.write_bytes(program().replace(bytes.fromhex("abe2f8 80"), bytes.fromhex("abe2fc cb")))
         reject(b"missing driver installer")
         exe.write_bytes(program())
-        reject(b"duplicate driver slot", ("--driver", module))
+        reject(b"duplicate driver file", ("--driver", module))
         reject(b"cannot combine --driver and --join", ("--join", exe))
         exe.write_bytes(mz(bytes.fromhex("b400 b44c cd21"), []))
         reject(b"--driver requires a LINK overlay executable")
@@ -191,7 +191,11 @@ def main():
             subprocess.run(build, check=True)
             run(0)
         exe.write_bytes(program())
-        subprocess.run(build, check=True)
+        alternate = work / "ALT.CVL"
+        alternate.write_bytes(driver(initial=0x20))
+        subprocess.run([*build[:3], "--driver", alternate, exe, runner], check=True)
+        run(0)
+        module.write_bytes(alternate.read_bytes())
         run(0)
         for bad in (driver()[:-1], driver() + b"\0", driver(1)):
             module.write_bytes(bad)

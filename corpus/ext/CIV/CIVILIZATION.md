@@ -120,7 +120,8 @@ both patched far jumps and calls through the wrapper at `0000:0732`.
 [loader](../../../src/runtime/driver_table.h) compares the whole file with the
 build input, checks the allocation, copies the module and applies the
 caller-supplied relocation factor. Each call checks that the installed
-pointer selects the expected export of a loaded module. Freeing the
+pointer selects the expected export of a loaded module. Alternative modules
+can supply the same slot; the installed far pointer selects one. Freeing the
 allocation or shrinking it past a loaded byte invalidates the mapping.
 Each module has one live instance. `--driver` requires a single-window
 LINK program and cannot be combined with

@@ -211,15 +211,15 @@ pub(super) fn bind_slots(
     image: &Image,
     plan: &mut Plan,
     table: Table,
-    slots: &BTreeMap<usize, usize>,
+    slots: &BTreeMap<usize, Vec<usize>>,
 ) -> Result<(), String> {
     let d = &image.code;
-    let mut shared = BTreeMap::<usize, BTreeMap<usize, usize>>::new();
+    let mut shared = BTreeMap::<usize, BTreeMap<usize, &Vec<usize>>>::new();
     let mut direct = Vec::new();
     for (&at, i) in plan.code.range(table.start..table.end) {
         let slot = (at - table.start) / 7;
         let pointer = table.start + 7 * slot + 3;
-        let &target = slots
+        let target = slots
             .get(&pointer)
             .ok_or_else(|| format!("missing --driver for slot {slot} at {at:#x}"))?;
         if i.opcode == Opcode::Call {
@@ -255,30 +255,32 @@ pub(super) fn bind_slots(
                 continue;
             }
             let pointer = discover::linear((table.cs, *disp as u16));
-            if let Some(&target) = slots.get(&pointer) {
+            if let Some(target) = slots.get(&pointer) {
                 direct.push((at, target));
             }
         }
     }
-    for (at, target) in direct {
+    let check = |targets: &[usize], site: usize| {
+        let list = targets
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "driver_check((const unsigned[]){{{list}}}, {}, {site});",
+            targets.len()
+        )
+    };
+    for (at, targets) in direct {
         let body = original(image, &plan.code[&at])?;
-        plan.indirect.entry(at).or_default().insert(target);
+        plan.indirect.entry(at).or_default().extend(targets);
         plan.seams
-            .insert(at, format!("{body} driver_check({target}, {at});"));
+            .insert(at, format!("{body} {}", check(targets, at)));
     }
     for (wrapper, pointers) in shared {
         let segment = usize::from(table.cs) * 16;
         if wrapper < segment || wrapper >= table.start {
             return Err("invalid driver call wrapper".into());
-        }
-        let mut cases = String::new();
-        for (&pointer, target) in &pointers {
-            writeln!(
-                cases,
-                "case {}: target = {target}; break;",
-                pointer - segment
-            )
-            .unwrap();
         }
         let mut saved = None;
         let mut transfers = 0;
@@ -312,7 +314,17 @@ pub(super) fn bind_slots(
                 plan.indirect
                     .entry(dest)
                     .or_default()
-                    .extend(pointers.values());
+                    .extend(pointers.values().flat_map(|targets| targets.iter()));
+                let mut cases = String::new();
+                for (&pointer, targets) in &pointers {
+                    writeln!(
+                        cases,
+                        "case {}: {} break;",
+                        pointer - segment,
+                        check(targets, dest)
+                    )
+                    .unwrap();
+                }
                 plan.seams.insert(at, original(image, i)?);
                 let transfer = if d[dest + 2] == 0x1e {
                     "PushWord(sregs[CS]); PushWord(ip);"
@@ -322,10 +334,10 @@ pub(super) fn bind_slots(
                 plan.seams.insert(
                     dest,
                     format!(
-                        "uint16_t ptr = GetMemW(CS, ip-2); unsigned target; \
-                         switch (ptr) {{ {cases} default: tpc_trap(\"invalid driver slot pointer\", {dest}); }} \
+                        "uint16_t ptr = GetMemW(CS, ip-2); \
                          uint16_t off = GetMemW(CS, ptr), seg = GetMemW(CS, ptr+2); \
-                         {transfer} ip = off; sregs[CS] = seg; driver_check(target, {dest});"
+                         {transfer} ip = off; sregs[CS] = seg; \
+                         switch (ptr) {{ {cases} default: tpc_trap(\"invalid driver slot pointer\", {dest}); }}"
                     ),
                 );
                 transfers += 1;

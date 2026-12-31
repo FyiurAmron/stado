@@ -33,8 +33,12 @@ pub(crate) fn attach(
     }
     let d = &exe.image.code;
     let mut drivers = exe.drivers.clone();
-    let mut slots = BTreeMap::new();
+    let mut slots = BTreeMap::<usize, Vec<usize>>::new();
+    let mut files = BTreeSet::new();
     for module in &mut drivers {
+        if !files.insert(&module.file) {
+            return Err("duplicate driver file".into());
+        }
         let base = end.next_multiple_of(16);
         module.base = base;
         let image = Image {
@@ -56,9 +60,7 @@ pub(crate) fn attach(
         for (index, &ip) in module.exports.iter().enumerate() {
             let slot = module.first + index;
             let pos = table.pointer(d, slot)?;
-            if slots.insert(pos, base + usize::from(ip)).is_some() {
-                return Err(format!("invalid or duplicate driver slot {slot}"));
-            }
+            slots.entry(pos).or_default().push(base + usize::from(ip));
         }
     }
     bind_slots(&exe.image, plan, table, &slots)?;
