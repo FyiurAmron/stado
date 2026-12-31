@@ -153,12 +153,28 @@ static inline void SetMemW(unsigned seg, uint16_t off, uint16_t value)
 static inline void PushWord(uint16_t value)
 {
     wregs[SP] -= 2;
+#ifdef STADO_VGA
+    /* A word at 9ffffh already touches the VGA window. Higher addresses
+       can also reach the text display or wrap across the 20-bit bus. */
+    uint32_t addr = cpu_address(sregs[SS], wregs[SP]);
+    if (__builtin_expect(addr < 0x9ffffu, 1)) {
+        mem[addr] = value;
+        mem[addr + 1] = value >> 8;
+        return;
+    }
+#endif
     SetMemW(SS, wregs[SP], value);
 }
 
 static inline uint16_t PopWord(void)
 {
+#ifdef STADO_VGA
+    uint32_t addr = cpu_address(sregs[SS], wregs[SP]);
+    uint16_t value = __builtin_expect(addr < 0x9ffffu, 1)
+        ? mem[addr] | (mem[addr + 1] << 8) : GetMemAbsW(addr);
+#else
     uint16_t value = GetMemW(SS, wregs[SP]);
+#endif
     wregs[SP] += 2;
     return value;
 }

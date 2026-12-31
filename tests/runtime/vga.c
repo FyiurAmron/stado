@@ -100,6 +100,30 @@ static void unchain(int wide, int tall, int single)
     crtc(0x17, 0xe3);
 }
 
+static void stack_words(void)
+{
+    uint16_t ss = sregs[SS], sp = wregs[SP];
+    unchain(0, 0, 0);
+    seq(2, 15);
+    gc(4, 0);
+    for (unsigned addr = 0x9fffe; addr <= 0xa0000; ++addr) {
+        sregs[SS] = 0x9fff;
+        wregs[SP] = addr - 0x9fff0 + 2;
+        PushWord(0x1234);
+        assert(GetMemAbsW(addr) == 0x1234);
+        SetMemAbsW(addr, 0xabcd);
+        assert(PopWord() == 0xabcd && wregs[SP] == addr - 0x9fff0 + 2);
+    }
+    sregs[SS] = 0xffff;
+    wregs[SP] = 17;
+    uint8_t saved = mem[0];
+    PushWord(0x5678);
+    assert(mem[0xfffff] == 0x78 && mem[0] == 0x56 && PopWord() == 0x5678);
+    mem[0] = saved;
+    sregs[SS] = ss;
+    wregs[SP] = sp;
+}
+
 static void unchained(void)
 {
     static const struct { int wide, tall, single, w, h; } modes[] = {
@@ -544,6 +568,7 @@ void tpc_run(void)
     wregs[SP] = 0x1000;
     sregs[ES] = 0xa000;
     chain4();
+    stack_words();
     unchained();
     write_modes();
     planar_16();
