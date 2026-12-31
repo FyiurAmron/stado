@@ -320,6 +320,18 @@ pub(crate) fn resolve(
 ) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut targets = crate::indirect::resolve(image, code, visited);
     for (&site, call) in code {
+        // AND BX,2*(2^n-1); JMP CS:[BX+table] selects aligned words.
+        if let [0x2e, 0xff, 0xa7, l, h] = call.bytes.as_slice() {
+            if let [.., 0x83, 0xe3, mask @ 0..=126] = &image.code[..site] {
+                let count = usize::from(*mask) / 2 + 1;
+                let base = usize::from(u16::from_le_bytes([*l, *h]));
+                if mask & 1 == 0 && count.is_power_of_two() && code.contains_key(&(site - 3)) {
+                    if let Some(entries) = near_table(image, base, count) {
+                        targets.entry(site).or_default().extend(entries);
+                    }
+                }
+            }
+        }
         if call.opcode == Opcode::Call {
             if let Some(entries) = indexed_calls(image, site) {
                 targets.entry(site).or_default().extend(entries);
@@ -398,6 +410,20 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_jump_reads_only_selected_words() {
+        let image = Image {
+            code: vec![
+                0x83, 0xe3, 2, 0x2e, 0xff, 0xa7, 8, 0, 12, 0, 13, 0, 0xc3, 0xc3,
+            ],
+            cs: 0,
+            ip: 0,
+            relocs: BTreeSet::new(),
+        };
+        let plan = discover::driver(&image, [(0, 0)].into()).unwrap();
+        assert_eq!(plan.indirect[&3], [12, 13].into());
+    }
 
     #[test]
     fn driver_call_table_requires_complete_near_offsets() {
