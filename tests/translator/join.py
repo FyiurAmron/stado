@@ -36,9 +36,14 @@ def main():
         build = [ROOT / "tools/build.sh", "--join", inputs / "b.exe", "--join",
                  inputs / "C.EXE", inputs / "A.EXE"]
         runner = work / "runner"
-        for jobs in ("1", "2"):
-            subprocess.run([*build, runner], env=dict(os.environ, STADO_JOBS=jobs), check=True)
+        for jobs, profile in (("1", "dev"), ("2", "release")):
+            env = dict(os.environ, STADO_JOBS=jobs, STADO_PROFILE=profile)
+            subprocess.run([*build, runner], env=env, check=True)
             subprocess.run([runner], cwd=work, timeout=5, check=True)
+            if profile == "dev":
+                baseline = runner.read_bytes()
+            elif runner.read_bytes() != baseline:
+                raise ValueError("translator profile changed the native runner")
         for jobs in ("0", "-1", "many"):
             result = subprocess.run([*build, runner], env=dict(os.environ, STADO_JOBS=jobs),
                                     capture_output=True)

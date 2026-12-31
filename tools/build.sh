@@ -12,6 +12,7 @@ usage() {
     echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
     echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
     echo "  STADO_JOBS sets the number of parallel C compilations (default: available CPUs, up to 8)." >&2
+    echo "  STADO_PROFILE selects the translator's Cargo profile (default: release; use dev for debugging)." >&2
     echo "  mini (default): text and file I/O; sys: console with speaker, PCM and MIDI. See docs/audio.md." >&2
     exit 2
 }
@@ -107,7 +108,7 @@ void next(void);
 void block(void) { __attribute__((musttail)) return next(); }
 C
 
-cargo run --offline --locked --manifest-path "$here/Cargo.toml" \
+cargo run --offline --locked --profile "${STADO_PROFILE:-release}" --manifest-path "$here/Cargo.toml" \
     --bin stado -- "${options[@]}" "$exe" "$work/gen"
 
 # Each image has its own object directory. Wait for all chunks before
