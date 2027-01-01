@@ -14,7 +14,8 @@ checks INT 33h callback installation during the keyboard playthrough on
 | 1.1-alt | 259,583 | `0x271ab` | `220e:0678` | `251b:08e8` | 95,824 |
 
 Counts exclude external drivers. IR and original 1.1 counts predate
-discovery of the resident mouse and audio handlers and of the cutscene callbacks.
+discovery of the resident mouse and audio handlers and the cutscene
+callbacks.
 
 The alternate 1.1 image has the same compressed code overlays, startup
 data and opening resources. The reload screen differs. Check its own
@@ -69,6 +70,23 @@ overlay executable. The production runner has no test hooks.
 fresh copy under `build/tmp`, a zeroed 32-byte `CONFIG.DAT` and empty DAT
 indexes for `IBMSND.DAT` and `NISIBM.DAT`. `PRINCE NOLOADSOUND NOSOUNDS`
 still opens both archives. Existing settings and saves stay untouched.
+
+Add `--sound` for an installed configuration. The 1.1-alt runner with
+`DSB_PRO.DRV`, `MSB_PRO.DRV` and `MMPU401.DRV` has 97,653 instructions
+and zero trap sites. The game reads the selected drivers from disk. Only
+an exact file match in live DOS memory can supply the `0100h` entry.
+The native test also changes a description byte to check rejection.
+
+Linux SDL3 and DOSBox-X passed save and reload with PC speaker, Sound
+Blaster Pro, and Sound Blaster effects with either MT-32 or General MIDI
+over MPU-401. The SDL fixture counts tones, PCM submissions, FM key-ons
+and MIDI events. Its local MIDI sink received 92 MT-32 uploads per run.
+Physical synthesizer playback and the CMS interface are unverified.
+
+Manual Linux SDL3 checks on 1.1-alt covered the full attract loop (intro,
+recorded demo, credits) and all 14 levels, started with `YIPPEEYAHOO
+LEVELn` and driven by random keys. Alt-N stepped through consecutive
+levels. Winning the game and its ending are unverified.
 
 The [DOS fixture](../tests/corpus/pop2.s) sends scan codes on guest timer
 ticks and records DOS seeks and save transfers. The first run skips the
@@ -154,4 +172,5 @@ including the second byte of an Alt command. The timer vector swap at
 
 The silent test needs no `SETUP.EXE`. The 1.0 and 1.1 utilities translate
 after EXEPACK expansion. The 1.1 Linux runner opens the hardware menu
-with the supplied `SETUP.CFG` and exits on Escape, Y. IR is unverified.
+with the supplied `SETUP.CFG` and saved the speaker and MPU-401 settings
+used above. IR is unverified.

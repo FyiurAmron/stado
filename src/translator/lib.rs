@@ -85,23 +85,33 @@ fn generate_mz(
     paths: &[std::path::PathBuf],
 ) -> Result<linked::Metadata, String> {
     let mut program = mz::parse(data)?;
-    for path in paths {
-        let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        program
-            .drivers
-            .push(drivers::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?);
-    }
     let loaded = reloc::relocate(&program.image)?;
     let manager = if program.overlays.is_empty() {
         rtlink::prepare(data, &mut program.image, &loaded)?
     } else {
         None
     };
+    for path in paths {
+        let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let module = if manager.is_some() {
+            drivers::broderbund::parse(&data, &mut program.image)
+        } else {
+            drivers::parse(&data)
+        };
+        program
+            .drivers
+            .push(module.map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    let mapped = |m: &rtlink::Manager| -> Result<Plan, String> {
+        let mut plan = m.discover(&program.image)?;
+        drivers::broderbund::attach(&mut plan, &program.drivers)?;
+        Ok(plan)
+    };
     let mut plan = match &manager {
-        Some(m) => m.discover(&program.image)?,
+        Some(m) => mapped(m)?,
         None => discover::executable(&program)?,
     };
-    if !paths.is_empty() && plan.link.is_none() {
+    if !paths.is_empty() && plan.link.is_none() && manager.is_none() {
         return Err("--driver requires a LINK overlay executable".into());
     }
     let (ss, sp) = (program.ss, program.sp);
@@ -112,7 +122,7 @@ fn generate_mz(
     };
     seam::analyze(&image, &mut plan)?;
     if let Some(m) = &manager {
-        verify::verify_plan(&image, &plan, m.discover(&image)?)?;
+        verify::verify_plan(&image, &plan, mapped(m)?)?;
     } else {
         verify::executable(&program, &image, &plan)?;
     }

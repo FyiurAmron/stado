@@ -88,11 +88,22 @@ for item in "${items[@]}"; do
             continue
         fi
     elif [[ $kind/$name == ext/POP2 ]]; then
-        if ! python3 -B "$item/stage.py" "$POP2_DIR" "$out"; then
+        staging=()
+        drivers=()
+        if [[ -d $POP2_DIR/SNDDRVRS ]]; then
+            staging=(--full)
+            for driver in "$POP2_DIR"/SNDDRVRS/{DSB_PRO,MSB_PRO,MMPU401}.DRV; do
+                if [[ -f $driver ]]; then drivers+=("$driver"); fi
+            done
+        fi
+        if ! python3 -B "$item/stage.py" "${staging[@]}" "$POP2_DIR" "$out"; then
             failed+=("$name")
             continue
         fi
         programs=("$out/PRINCE.EXE")
+        if [[ -n ${staging[*]} && -f $out/SETUP.EXE && -f $out/SETUP.CFG ]]; then
+            programs+=("$out/SETUP.EXE")
+        fi
     fi
     if ((!${#programs[@]})); then
         echo "No DOS executable in $dir" >&2
@@ -119,8 +130,15 @@ for item in "${items[@]}"; do
         base=$(basename "$program")
         base=${base%.*}
         # Leave PRINCE.EXE available to RTLink even on case-insensitive hosts.
-        if [[ $name == POP2 ]]; then base=POP2; fi
         options=(--target "$target" --backend "${backend:-$default}")
+        if [[ $name == POP2 ]]; then
+            if [[ $base == PRINCE ]]; then
+                base=POP2
+                for driver in "${drivers[@]}"; do options+=(--driver "$driver"); done
+            else
+                base=POP2-setup
+            fi
+        fi
         if [[ $name == CIV ]]; then
             for driver in "${drivers[@]}"; do options+=(--driver "$driver"); done
             if [[ $target == windows ]]; then base=CIV-native; fi

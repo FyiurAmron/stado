@@ -6,6 +6,7 @@ fn word(d: &[u8], at: usize) -> usize {
     usize::from(u16::from_le_bytes([d[at], d[at + 1]]))
 }
 
+pub(crate) mod broderbund;
 mod microprose;
 use microprose::bind_slots;
 pub(crate) use microprose::{decode, parse, table};
@@ -320,6 +321,26 @@ pub(crate) fn resolve(
 ) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut targets = crate::indirect::resolve(image, code, visited);
     for (&site, call) in code {
+        let table = match (&image.code[..site], call.bytes.as_slice()) {
+            (
+                [.., 0x8b, 0xe8, 0x81, 0xe5, 0xff, 0, 0xd1, 0xe5, 0x3e, 0x8b, 0xae, l, h],
+                [0xff, 0xe5],
+            ) if usize::from(u16::from_le_bytes([*l, *h])) + 16 + 13 == site => Some((*l, *h, 8)),
+            (
+                [.., 0x3c, n, 0x76, 3, 0x1f, 0x5d, 0xcb, 0x8b, 0xe8, 0x81, 0xe5, 0xff, 0, 0xd1, 0xe5],
+                [0x2e, 0xff, 0xa6, l, h],
+            ) => Some((*l, *h, usize::from(*n) + 1)),
+            (
+                [.., 0x3c, 7, 0x76, 4, 0xb1, 4, 0xd2, 0xe8, 0x8b, 0xf0, 0x81, 0xe6, 0xff, 0, 0xd1, 0xe6, 0x8b, 0x8c, l, h],
+                [0xff, 0xd1],
+            ) => Some((*l, *h, 16)),
+            _ => None,
+        };
+        if let Some((l, h, n)) = table {
+            if let Some(entries) = near_table(image, usize::from(u16::from_le_bytes([l, h])), n) {
+                targets.entry(site).or_default().extend(entries);
+            }
+        }
         // CMP AX,max; JBE over the default jump; double AX and copy to DI.
         if let [0x2e, 0xff, 0xa5, l, h] = call.bytes.as_slice() {
             if let [.., 0x3d, a, b, 0x76, 3, 0xe9, _, _, 0x03, 0xc0, 0x8b, 0x5e, _, 0x8b, 0xf8] =

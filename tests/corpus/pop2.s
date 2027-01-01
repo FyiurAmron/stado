@@ -110,7 +110,8 @@ position: .word events
 .endm
 
 events:
-    key 30, 0x39             # Space: skip introduction
+    # Allow for the MT-32 instrument upload before the introduction.
+    key (30+mt32*150), 0x39
     key 16, 0x39
 .if reload
     alt 38, 0x26             # Alt-L

@@ -92,6 +92,15 @@ fn writes_cs(i: &Insn, plan: &Plan) -> bool {
 }
 
 fn unsafe_cs_store(plan: &Plan, at: usize, start: usize, end: usize) -> bool {
+    if let Some(module) = plan
+        .sound_modules
+        .iter()
+        .find(|m| (m.base..m.base + m.file.len()).contains(&at))
+    {
+        return start < module.base
+            || end > module.base + module.file.len()
+            || overlaps_code(plan, start, end);
+    }
     if let Some(resident) = plan.overlays.first() {
         // Any bank sharing the slot could own code at the time of the store.
         let limit = end.min(resident.key);
@@ -251,7 +260,10 @@ pub(crate) fn verify_plan(image: &Image, plan: &Plan, mut expected: Plan) -> Res
             report.add("missing mouse callback root", at, "INT 33h");
         }
     }
-    if plan.overlays != expected.overlays || plan.guarded != expected.guarded {
+    if plan.overlays != expected.overlays
+        || plan.guarded != expected.guarded
+        || plan.sound_modules != expected.sound_modules
+    {
         report.add("invalid overlay mapping", 0, "section placement mismatch");
     }
     if !expected.overlays.is_empty()

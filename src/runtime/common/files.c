@@ -256,6 +256,17 @@ static int transfer(struct handle *h, bool writing)
         return host_error();
     if (!writing && vga_hook)
         vga_store(start, n);
+#ifdef STADO_FLAT_DRIVERS
+    if (!writing && n) {
+        extern void driver_read(int, unsigned, unsigned);
+        if ((size_t)n <= first)
+            driver_read(h->fd, start, n);
+        else {
+            driver_read(-1, start, first);
+            driver_read(-1, 0, n - first);
+        }
+    }
+#endif
     wregs[AX] = n;
 #endif
     return 0;

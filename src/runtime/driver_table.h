@@ -3,6 +3,9 @@
 #include <string.h>
 
 #define DRIVER_COUNT (sizeof drivers / sizeof drivers[0])
+#ifdef STADO_FLAT_DRIVERS
+#include "flat_driver.h"
+#else
 
 void driver_release(unsigned start, unsigned end)
 {
@@ -25,6 +28,7 @@ static unsigned driver_destination(unsigned address)
     }
     return UINT32_MAX;
 }
+#endif
 
 /* A corrupt slot must not redirect a call to another compiled block, even
    if that block is a valid destination for a different slot. */
@@ -39,6 +43,7 @@ void driver_check(const unsigned *targets, unsigned count, unsigned site)
 
 /* Compare the complete DOS file, including its fixup table, before loading
    the bytes that the translator inspected. This also handles renamed files. */
+#ifndef STADO_FLAT_DRIVERS
 static struct dos_driver *match_driver(FILE *file)
 {
     uint8_t buf[4096];
@@ -101,3 +106,4 @@ int driver_load(void)
     d->address = dest;
     return 0;
 }
+#endif

@@ -446,6 +446,10 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
     let destination = if link.is_some() {
         "link_destination()"
     } else if let Some(first) = plan.overlays.first() {
+        if !plan.sound_modules.is_empty() {
+            out.push_str("#define STADO_FLAT_DRIVERS 1\n");
+            crate::drivers::source(&mut out, &plan.sound_modules);
+        }
         // Guest CS:IP always uses the original link addresses. The section
         // descriptor is updated by the translated manager before its LJMP.
         out.push_str("\nstatic unsigned overlay_pc(unsigned at)\n{\n");
@@ -458,7 +462,11 @@ __attribute__((constructor)) static void hook_vga(void) { vga_hooked_image = 1; 
             )
             .unwrap();
         }
-        out.push_str("    return ~0u;\n}\n");
+        if !plan.sound_modules.is_empty() {
+            out.push_str("    return driver_destination(sregs[CS] * 16u + ip);\n}\n");
+        } else {
+            out.push_str("    return ~0u;\n}\n");
+        }
         "overlay_pc((sregs[CS] - TPC_LOAD) * 16u + ip)"
     } else {
         "(sregs[CS] - TPC_LOAD) * 16u + ip"
@@ -564,6 +572,12 @@ pub(crate) fn emit_named(
     let write = |path: &Path, text: String| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
+    if !plan.sound_modules.is_empty() {
+        write(
+            &out.join("flat_drivers.h"),
+            "#define STADO_FLAT_DRIVERS 1\n".into(),
+        )?;
+    }
     if !plan.mouse.is_empty() {
         let mut table = String::from(
             "#include \"devices.h\"\nstatic const struct mouse_handler handlers[] = {\n",

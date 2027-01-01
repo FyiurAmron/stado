@@ -1,4 +1,4 @@
-"""Stage only the files needed for the silent rooftops test from a local copy."""
+"""Stage a local installation or the minimal silent rooftops fixture."""
 
 import argparse
 import hashlib
@@ -48,11 +48,26 @@ def resources(directory, image, version):
     return files
 
 
-def stage(directory, out):
+def installed(directory):
+    files = {}
+    for folder, patterns in (("", ("*.DAT", "DIGI.DRV", "MIDI.DRV", "PRESETS.DEF", "SETUP.EXE", "SETUP.CFG")),
+                             ("SNDDRVRS", ("*.DRV", "*.DEF"))):
+        for pattern in patterns:
+            for path in (directory / folder).glob(pattern):
+                if path.is_file() and not path.is_symlink():
+                    files[str(path.relative_to(directory))] = path.read_bytes()
+    return files
+
+
+def stage(directory, out, full=False):
     if out.is_symlink() or out.resolve() == directory.resolve():
         raise ValueError("choose a separate output directory")
     image, version = executable(directory)
     files = resources(directory, image, version)
+    if full:
+        for name in ("IBMSND.DAT", "NISIBM.DAT", "CONFIG.DAT"):
+            del files[name]
+        files.update(installed(directory))
     files[".stado-config"] = Path(__file__).with_name(".stado-config").read_bytes()
     out.mkdir(parents=True, exist_ok=True)
     # Rebuilding must never replace a save, an existing configuration or a
@@ -60,15 +75,19 @@ def stage(directory, out):
     missing = []
     for name, data in files.items():
         path = out / name
-        if path.is_symlink():
+        if path.is_symlink() or path.parent.is_symlink():
             raise ValueError(f"refusing symbolic link: {path}")
+        if full and (out / "CONFIG.DAT").exists() and name in ("DIGI.DRV", "MIDI.DRV", "PRESETS.DEF"):
+            continue
         if not path.exists():
             missing.append(path)
-        elif name not in ("CONFIG.DAT", ".stado-config") and path.read_bytes() != data:
+        elif name not in ("CONFIG.DAT", ".stado-config", "SETUP.DAT", "DIGI.DRV",
+                          "MIDI.DRV", "PRESETS.DEF") and path.read_bytes() != data:
             raise ValueError(f"{path} differs; move the old build aside before switching releases")
     for path in missing:
+        path.parent.mkdir(exist_ok=True)
         with path.open("xb") as f:
-            f.write(files[path.name])
+            f.write(files[str(path.relative_to(out))])
     return version
 
 
@@ -76,8 +95,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     try:
-        print(f"Staged POP2 {stage(args.directory, args.out)} in {args.out}")
+        print(f"Staged POP2 {stage(args.directory, args.out, args.full)} in {args.out}")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

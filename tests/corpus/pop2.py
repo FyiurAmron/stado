@@ -147,7 +147,7 @@ def malformed(image, end, manager, parts):
         yield image[:pos] + b"\xff\xff" + image[pos + 2:], diagnostic
 
 
-def translate(stado, directory, version, image, layout, native, mouse):
+def translate(stado, directory, version, image, layout, native, mouse, sound):
     end, manager, parts, refs, target, jumps = layout
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp)
@@ -160,7 +160,9 @@ def translate(stado, directory, version, image, layout, native, mouse):
                     or not result.stderr.startswith(b"stado: RTLink/Plus:")):
                 raise ValueError(f"expected rejection ({why}), got {result.stderr[:500]!r}")
         exe.write_bytes(image)
-        subprocess.run([stado, exe, out], check=True, timeout=120)
+        options = [arg for name in ("DSB_PRO.DRV", "MSB_PRO.DRV", "MMPU401.DRV")
+                   for arg in ("--driver", directory / "SNDDRVRS" / name)] if sound else []
+        subprocess.run([stado, *options, exe, out], check=True, timeout=120)
         rows = (out / "manifest.tsv").read_text().splitlines()[1:]
         graph = {int(at, 16): (op, kind, dst) for at, op, kind, dst
                  in (row.split("\t") for row in rows)}
@@ -181,7 +183,7 @@ def translate(stado, directory, version, image, layout, native, mouse):
             script = Path(__file__).with_suffix(".sh").resolve()
             subprocess.run(["bash", script, str(SLOT_SIZE), str(TRACE_CAPACITY)], cwd=work,
                            env=dict(os.environ, TMPDIR=tmp), check=True)
-            sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version, mouse))
+            sessions("Linux SDL3", lambda saved: play_native(work / "probe", directory, parts, saved, version, mouse, sound))
     setup = directory / "SETUP.EXE"
     if setup.is_file():
         crc = SETUP[version.removesuffix("-alt")]
@@ -218,12 +220,23 @@ def check_trace(trace, parts, reload):
         raise ValueError(f"unexpected save transfers: {transfers}")
 
 
-def play_native(runner, directory, parts, saved, version, mouse):
+def sound_files(directory):
+    config = (directory / "CONFIG.DAT").read_bytes()
+    names = ["CONFIG.DAT", "DIGISND.DAT", "MIDISND.DAT", "IBMSND.DAT",
+             "NISDIGI.DAT", "NISMIDI.DAT", "NISIBM.DAT", "NIS3VC.DAT"]
+    if config[6]:
+        names.append("DIGI.DRV")
+    if config[8]:
+        names.extend(["MIDI.DRV", "PRESETS.DEF"])
+    return {name: (directory / name).read_bytes() for name in names}
+
+
+def play_native(runner, directory, parts, saved, version, mouse, sound):
     with TemporaryDirectory(dir=SCRATCH) as tmp:
         work = Path(tmp)
         save = work / "PRINCE.SAV"
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("STADO_") and k != "POP2_RELOAD"}
+               if not k.startswith(("STADO_", "POP2_"))}
         env.update(TPC_DIR=tmp, HOME=tmp, TMPDIR=tmp, STADO_SDL_WINDOW="1",
                    SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy")
         args = [runner, "NOLOADSOUND", "NOSOUNDS"]
@@ -235,6 +248,12 @@ def play_native(runner, directory, parts, saved, version, mouse):
                 env["POP2_ALT"] = "1"
             save.write_bytes(saved)
         stage(directory, work)
+        if sound:
+            args = [runner]
+            for name, data in sound_files(directory).items():
+                (work / name).write_bytes(data)
+            config = (work / "CONFIG.DAT").read_bytes()
+            env.update(POP2_MUSIC=str(config[8]), POP2_DIGITAL=str(config[6]), STADO_MT32="1")
         if saved is None:
             # Test a missing EXE, then an intact MZ with a changed overlay.
             exe = work / "PRINCE.EXE"
@@ -249,8 +268,20 @@ def play_native(runner, directory, parts, saved, version, mouse):
                 if wrong.returncode != 125 or why not in wrong.stderr:
                     raise ValueError(f"expected {why!r}, got {wrong.stderr[:500]!r}")
             exe.write_bytes(original)
+            if sound and (work / "DIGI.DRV").is_file():
+                driver = work / "DIGI.DRV"
+                original = driver.read_bytes()
+                # The guest skips the description, but it is part of the driver identity.
+                driver.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                wrong = subprocess.run(args, cwd=tmp, env=env, input=b"",
+                                       capture_output=True, timeout=10)
+                if wrong.returncode != 125 or b"unexpected overlay destination" not in wrong.stderr:
+                    raise ValueError(f"changed driver accepted: {wrong.stderr[:500]!r}")
+                driver.write_bytes(original)
         result = subprocess.run(args, cwd=tmp, env=env, input=b"", stdout=subprocess.PIPE,
-                                check=True, timeout=45)
+                                timeout=45)
+        if result.returncode:
+            raise ValueError(f"native status {result.returncode}: {result.stdout[-300:]!r}")
         check_trace(result.stdout, parts, saved is not None)
         return save.read_bytes()
 
@@ -267,6 +298,7 @@ def play(dosbox, files, parts, saved=None):
         source = Path(__file__).with_suffix(".s").resolve()
         tools = dict(os.environ, TMPDIR=tmp)
         subprocess.run(["as", "--32", "--defsym", f"reload={int(saved is not None)}",
+                        "--defsym", f"mt32={int(files['CONFIG.DAT'][8] == 40)}",
                         "--defsym", f"slot_size={SLOT_SIZE}",
                         "--defsym", f"capacity={TRACE_CAPACITY}", source, "-o", "keys.o"],
                        cwd=tmp, env=tools, check=True)
@@ -277,7 +309,8 @@ def play(dosbox, files, parts, saved=None):
                 "-set", "cpu cycles=12000", "-set", "cpu turbo=true",
                 "-set", "cpu stop turbo on key=false", "-c", "mount c GAME", "-c", "c:",
                 "-c", "date 01-01-1994", "-c", "time 12:00:00", "-c", "KEYS.COM",
-                "-c", "PRINCE NOLOADSOUND NOSOUNDS", "-c", "if errorlevel 1 exit",
+                 "-c", "PRINCE" if "DIGISND.DAT" in files else "PRINCE NOLOADSOUND NOSOUNDS",
+                 "-c", "if errorlevel 1 exit",
                 "-c", "KEYS.COM dump >TRACE.BIN", "-c", "exit"]
         env = dict(TZ="UTC", LC_ALL="C", HOME=tmp, TMPDIR=tmp,
                    SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
@@ -310,6 +343,7 @@ def main():
     parser.add_argument("--reference", action="store_true", help="save and load under DOSBox-X")
     parser.add_argument("--native", action="store_true", help="run the Linux SDL3 test with --stado")
     parser.add_argument("--mouse", action="store_true", help="enable SDL mouse input in the native test")
+    parser.add_argument("--sound", action="store_true", help="use installed sound drivers and configuration")
     args = parser.parse_args()
     if args.native and not args.stado:
         parser.error("--native requires --stado")
@@ -319,10 +353,12 @@ def main():
         if args.stado or args.reference:
             SCRATCH.mkdir(parents=True, exist_ok=True)
         if args.stado:
-            translate(args.stado.resolve(), args.directory, version, image, layout, args.native, args.mouse)
+            translate(args.stado.resolve(), args.directory, version, image, layout, args.native, args.mouse, args.sound)
         if args.reference:
             dosbox = find_dosbox()
             files = resources(args.directory, image, version)
+            if args.sound:
+                files.update(sound_files(args.directory))
             sessions("DOSBox-X", lambda saved: play(dosbox, files, layout[2], saved))
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

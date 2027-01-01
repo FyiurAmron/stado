@@ -38,6 +38,7 @@ pub struct Overlay {
 
 #[derive(Default, Debug, Clone)]
 pub struct Plan {
+    pub sound_modules: Vec<Driver>,
     pub link: Option<Link>,
     pub overlays: Vec<Overlay>,
     /// Conditional edges excluded by loader metadata. The generated block

@@ -10,7 +10,7 @@ drivers=()
 usage() {
     echo "usage: $0 [--target linux|windows] [--backend mini|sys|sdl3] [--join OTHER.EXE | --driver FILE]... {PROGRAM.EXE OUTPUT | --capabilities}" >&2
     echo "  --join is experimental. Repeat to link multiple DOS images. See docs/join.md." >&2
-    echo "  --driver supplies a MicroProse EXEC 4B03h module for a LINK overlay program. Repeat for each module." >&2
+    echo "  --driver supplies a MicroProse LINK or Broderbund RTLink driver. Repeat for each module." >&2
     echo "  STADO_JOBS sets the number of parallel C compilations (default: available CPUs, up to 8)." >&2
     echo "  STADO_PROFILE selects the translator's Cargo profile (default: release; use dev for debugging)." >&2
     echo "  C compilation uses local ccache when installed. Set CCACHE_DISABLE=1 to bypass it." >&2
@@ -122,6 +122,7 @@ cargo run --offline --locked --profile "${STADO_PROFILE:-release}" --manifest-pa
     extra=()
     if ((${#drivers[@]})); then
         flags+=(-DSTADO_DRIVERS)
+        if [[ -f gen/flat_drivers.h ]]; then flags+=(-DSTADO_FLAT_DRIVERS); fi
     fi
     if ((${#joined[@]})); then
         flags+=(-DSTADO_JOIN)

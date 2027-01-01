@@ -34,16 +34,63 @@ static const struct event load[] = {
 
 static bool mode13, palette_set, pit, timer, keyboard, roofs, prompt, quit;
 static unsigned transfers, installations;
+static unsigned pcm, notes;
+static unsigned midi, uploads, tones;
+void __real_backend_tone(uint16_t);
+void __wrap_backend_tone(uint16_t divisor)
+{
+    if (divisor)
+        ++tones;
+    __real_backend_tone(divisor);
+}
+
+/* Collect UART output locally, without sending to a physical synthesizer. */
+int __wrap_backend_midi_open(void) { return 1; }
+void __wrap_backend_midi_send(uint32_t message)
+{
+    if ((message & 0xf0) == 0x90 && (message >> 16))
+        ++midi;
+}
+void __wrap_backend_midi_sysex(uint8_t *bytes, unsigned size)
+{
+    assert(size >= 11 && bytes[0] == 0xf0 && bytes[size - 1] == 0xf7);
+    ++uploads;
+}
+void __real_backend_pcm(const uint8_t *, unsigned, unsigned);
+void __real_backend_opl(uint8_t, uint8_t);
+
+void __wrap_backend_pcm(const uint8_t *data, unsigned length, unsigned rate)
+{
+    if (length)
+        ++pcm;
+    __real_backend_pcm(data, length, rate);
+}
+
+void __wrap_backend_opl(uint8_t reg, uint8_t value)
+{
+    if (reg >= 0xb0 && reg <= 0xb8 && (value & 32))
+        ++notes;
+    __real_backend_opl(reg, value);
+}
 
 int __wrap_backend_scan(void)
 {
     static const struct event *next;
-    static Uint64 start;
+    static Uint64 start, ready;
     if (!next) {
         start = SDL_GetTicks();
         next = getenv("POP2_RELOAD") ? load : save;
     }
-    if (next->ms && SDL_GetTicks() - start >= next->ms) {
+    Uint64 now = SDL_GetTicks();
+    if (roofs && !ready)
+        ready = now;
+    if (!roofs && next->ms >= 4600 && now - start >= 3550) {
+        start = now - 2500;
+        next -= 2; /* Retry Space while the synthesizer initializes. */
+    }
+    bool waiting = next->ms == 11100 && !prompt;
+    if (!waiting && next->ms && now - start >= next->ms &&
+        (next->ms < 4600 || (ready && now - ready + 3400 >= next->ms))) {
         SDL_Event event;
         SDL_zero(event);
         event.key.type = next->up ? SDL_EVENT_KEY_UP : SDL_EVENT_KEY_DOWN;
@@ -113,6 +160,19 @@ void __wrap_dos_interrupt(uint8_t n)
         calls[count++][3] = wregs[DX];
     }
     if (n == 0x21 && ax == 0x4c00) {
+        fprintf(stderr, "PCM: %u, OPL: %u, MIDI: %u, uploads: %u, tones: %u\n",
+                pcm, notes, midi, uploads, tones);
+        if (getenv("POP2_MUSIC")) {
+            int music = atoi(getenv("POP2_MUSIC"));
+            assert((pcm != 0) == (atoi(getenv("POP2_DIGITAL")) != 0));
+            assert((notes != 0) == (music == 33));
+            assert((midi != 0) == (music == 40 || music == 41));
+            assert((uploads != 0) == (music == 40));
+            if (!music)
+                assert(tones);
+        } else {
+            assert(!pcm && !notes && !midi && !uploads && !tones);
+        }
         assert(mode13 && palette_set && pit && timer && keyboard && roofs && quit);
         assert((installations != 0) == (getenv("STADO_MOUSE_ENABLED") != NULL));
         assert(!getenv("POP2_RELOAD") || prompt);
